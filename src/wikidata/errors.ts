@@ -1,5 +1,5 @@
 import type { ToolErrorCode } from '../types.js';
-import { toolError, type ToolErrorOptions } from '../protocol/errors.js';
+import type { ToolErrorOptions } from '../protocol/errors.js';
 
 /** A Group B tool fault with a frozen, actionable error code (§3.3). */
 export class WikidataToolError extends Error {
@@ -11,10 +11,6 @@ export class WikidataToolError extends Error {
     this.name = 'WikidataToolError';
     this.code = code;
     this.options = options;
-  }
-
-  toToolError() {
-    return toolError(this.code, this.message, this.options);
   }
 }
 

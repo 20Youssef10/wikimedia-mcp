@@ -45,12 +45,8 @@ export type PolitenessSnapshot = {
   coalesced_waiters: number;
 };
 
+/** No observations means no measured rate — report 0, not a misleading 100%. */
 function ratio(numerator: number, denominator: number): number {
-  return denominator === 0 ? 0 : numerator / denominator;
-}
-
-function observedRatio(numerator: number, denominator: number): number {
-  // No observations means no measured rate — report 0, not a misleading 100%.
   return denominator === 0 ? 0 : numerator / denominator;
 }
 
@@ -127,7 +123,7 @@ export class PolitenessTelemetry {
       upstream_calls_total: total,
       cache_hits: this.hits,
       cache_misses: this.misses,
-      cache_hit_rate: observedRatio(this.hits, this.hits + this.misses),
+      cache_hit_rate: ratio(this.hits, this.hits + this.misses),
       retry_after: {
         observed: this.retryObserved,
         rate_limited: this.retryRateLimited,

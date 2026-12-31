@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  CACHEABLE_OPERATIONS, CACHE_TIERS, CACHE_TTL_MS, cacheHints, isCacheableOperation,
+  CACHEABLE_OPERATIONS, CACHE_TTL_MS, cacheHints,
   assertNoCacheFields, cacheControlMaxAgeMs, contentCacheKey, withCacheTier,
 } from '../../src/protocol/caching.js';
 import { inputRequiredStub } from '../../src/protocol/result.js';
@@ -36,7 +36,7 @@ describe('caching metadata (AC-07/AC-08/AC-09)', () => {
   });
 
   it('does not treat tools/call as cacheable', () => {
-    expect(isCacheableOperation('tools/call')).toBe(false);
+    expect((CACHEABLE_OPERATIONS as readonly string[]).includes('tools/call')).toBe(false);
     expect(assertNoCacheFields({ title: 'Earth' })).toBe(true);
     expect(assertNoCacheFields({ ttlMs: 10 })).toBe(false);
   });
@@ -123,14 +123,16 @@ describe('WP18 — cache and coalescing interaction (fixture-only)', () => {
 describe('WP13 — tiered content caching (fixture-only, ETag/304)', () => {
   const URL_A = 'https://en.wikipedia.org/api/rest_v1/page/summary/Wp13FixturePage';
 
-  it('uses a closed tier set and bounds Cache-Control max-age to the existing TTL', () => {
-    expect([...CACHE_TIERS]).toEqual(['metadata', 'content']);
+  it('labels cache tiers and bounds Cache-Control max-age to the existing TTL', () => {
+    // The tier set is closed at the type level (`CacheTier`); both members label a payload.
+    expect(withCacheTier({ title: 'Earth' }, 'metadata')).toEqual({ title: 'Earth', cache_tier: 'metadata' });
     expect(cacheControlMaxAgeMs('public, max-age=60')).toBe(60_000);
     expect(cacheControlMaxAgeMs('public, max-age=99999999')).toBe(CACHE_TTL_MS);
     expect(cacheControlMaxAgeMs('no-store, max-age=60')).toBeNull();
     expect(cacheControlMaxAgeMs('private, max-age=60')).toBeNull();
     expect(cacheControlMaxAgeMs(null)).toBeNull();
     expect(withCacheTier({ title: 'Earth' }, 'content')).toEqual({ title: 'Earth', cache_tier: 'content' });
+    expect(withCacheTier({ title: 'Earth' }, 'content').cache_tier).toBe('content');
   });
 
   it('serves the cached body on a 304 without a full re-fetch', async () => {
@@ -141,7 +143,7 @@ describe('WP13 — tiered content caching (fixture-only, ETag/304)', () => {
       useDispatcher: false,
       fetchImpl: async (_url, init) => {
         calls += 1;
-        const headers = new Headers(init?.headers as HeadersInit);
+        const headers = new Headers(init?.headers as Record<string, string>);
         if (calls === 1) {
           expect(headers.get('if-none-match')).toBeNull();
           return new Response(JSON.stringify(ok.response.body), { status: 200, headers: ok.response.headers });
@@ -219,7 +221,7 @@ describe('WP13 — tiered content caching (fixture-only, ETag/304)', () => {
       useDispatcher: false,
       fetchImpl: async (_url, init) => {
         calls += 1;
-        const headers = new Headers(init?.headers as HeadersInit);
+        const headers = new Headers(init?.headers as Record<string, string>);
         if (calls === 1) {
           return new Response(JSON.stringify(ok.response.body), { status: 200, headers: ok.response.headers });
         }
@@ -229,8 +231,8 @@ describe('WP13 — tiered content caching (fixture-only, ETag/304)', () => {
     });
     try {
       const handlers = createHandlers(client, testConfig());
-      const first = await handlers['get_summary']({ title: 'Wp13FixturePage', lang: 'en', project: 'wikipedia' });
-      const second = await handlers['get_summary']({ title: 'Wp13FixturePage', lang: 'en', project: 'wikipedia' });
+      const first = await handlers['get_summary']!({ title: 'Wp13FixturePage', lang: 'en', project: 'wikipedia' });
+      const second = await handlers['get_summary']!({ title: 'Wp13FixturePage', lang: 'en', project: 'wikipedia' });
       const payload = second.structuredContent;
       expect(calls).toBe(2);
       expect(payload['cache_tier']).toBe('content');

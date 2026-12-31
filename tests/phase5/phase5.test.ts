@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { TOOL_NAMES } from '../../src/server/tools/registry.js';
+import { TOOL_NAMES, activeToolNames } from '../../src/server/tools/registry.js';
 import { GROUP_G_SCHEMAS, GROUP_G_TOOL_NAMES, GROUP_G_DESCRIPTIONS } from '../../src/groupg/schemas.js';
 import { G5Tracker, excludePhase5, isPhase5Tool } from '../../src/groupg/g5-metrics.js';
 import { DAY_ONE_CONFIG_KEYS, loadConfig } from '../../src/config.js';
@@ -64,7 +64,7 @@ describe('AC-95 — registration of exactly geo_search and get_tables (28 tools 
   it('tools/list over stdio advertises both tools verbatim', async () => {
     const listed = await stdio.request('tools/list', {}, 9501);
     const tools = ((listed.body['result'] as Record<string, unknown> | undefined)?.['tools'] as Array<Record<string, unknown>> | undefined) ?? [];
-    expect(tools).toHaveLength(28);
+    expect(tools).toHaveLength(activeToolNames().length);
     const added = tools.filter((tool) => GROUP_G_TOOL_NAMES.includes(String(tool['name']) as 'geo_search' | 'get_tables'));
     expect(added).toHaveLength(2);
     for (const tool of added) {
@@ -112,7 +112,7 @@ describe('AC-98 — regression gate over both transports', () => {
   it('previous tool names/schemas are unchanged and no Phase 5 result carries cache fields', async () => {
     expect(TOOL_NAMES.slice(0, 20)).toHaveLength(20);
     const h = createPhase5Harness();
-    h.server.listen({ onUnhandledRequest: 'bypass' });
+    h.server.listen({ onUnhandledFrame: 'bypass' });
     try {
       const results = await Promise.all([
         h.handlers['geo_search']!({ latitude: 37.7749, longitude: -122.4194, limit: 1 }),
@@ -133,7 +133,7 @@ describe('AC-98 — regression gate over both transports', () => {
 // ---------------------------------------------------------------------------
 describe('AC-99…AC-106 / AC-119 — geo_search validation, bounds, behaviour', () => {
   let h: Phase5Harness;
-  beforeAll(() => { h = createPhase5Harness(); h.server.listen({ onUnhandledRequest: 'bypass' }); });
+  beforeAll(() => { h = createPhase5Harness(); h.server.listen({ onUnhandledFrame: 'bypass' }); });
   afterAll(() => h.close());
 
   it('AC-99 rejects missing/string/non-finite/unknown/out-of-range with validation_error, zero outbound', async () => {
@@ -254,7 +254,7 @@ describe('AC-99…AC-106 / AC-119 — geo_search validation, bounds, behaviour',
 // ---------------------------------------------------------------------------
 describe('AC-107…AC-113 — get_tables extraction, caps and errors', () => {
   let h: Phase5Harness;
-  beforeAll(() => { h = createPhase5Harness(); h.server.listen({ onUnhandledRequest: 'bypass' }); });
+  beforeAll(() => { h = createPhase5Harness(); h.server.listen({ onUnhandledFrame: 'bypass' }); });
   afterAll(() => h.close());
 
   it('AC-107 only calls /page/html; nested table skipped with named warning', async () => {
@@ -362,7 +362,7 @@ describe('AC-107…AC-113 — get_tables extraction, caps and errors', () => {
 // ---------------------------------------------------------------------------
 describe('AC-114…AC-118 — provenance, errors, transport and load separation', () => {
   let h: Phase5Harness;
-  beforeAll(() => { h = createPhase5Harness(); h.server.listen({ onUnhandledRequest: 'bypass' }); });
+  beforeAll(() => { h = createPhase5Harness(); h.server.listen({ onUnhandledFrame: 'bypass' }); });
   afterAll(() => h.close());
 
   it('AC-114 / TC-G-019 100% provenance on both tools; revision from ETag when parseable', async () => {

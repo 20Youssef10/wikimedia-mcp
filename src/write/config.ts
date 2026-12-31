@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { KNOWN_WRITE_SCOPES } from './constants.js';
+import { ANCHOR_SINK_KINDS, sinkKindFromConfig } from './audit-sink.js';
 
 /** An explicit read-only deployment can assert the old 23-tool catalogue. */
 export function isReadOnlyProfile(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -26,9 +27,7 @@ function inertWriteConfig(): WriteConfig {
     uploadMaxBytes: 20_971_520, uploadMimeAllowlist: ['image/png', 'image/jpeg', 'image/gif'],
     auditSink: 'memory:process', auditHmacSecret: randomBytes(32).toString('hex'),
     auditRetentionDays: 365, twoPersonApproval: true, approverIds: [],
-    canariesRequired: true, uploadTouSignedBy: '',
-    requireOrigin: true, requireCsrf: true, csrfSecret: randomBytes(24).toString('hex'),
-    allowedOrigins: [], allowedHosts: [],
+    approverSecrets: {}, approvalTtlSeconds: 900, uploadTouSignedBy: '',
   };
 }
 
@@ -67,15 +66,18 @@ export type WriteConfig = {
   readonly auditRetentionDays: number;
   readonly twoPersonApproval: boolean;
   readonly approverIds: readonly string[];
-  readonly canariesRequired: boolean;
+  /** `approverId -> secret`; every configured approver must have one (G11). */
+  readonly approverSecrets: Readonly<Record<string, string>>;
+  /** Longest approval-token lifetime the server accepts (seconds, <= 900). */
+  readonly approvalTtlSeconds: number;
   readonly uploadTouSignedBy: string;
-  readonly requireOrigin: boolean;
-  readonly requireCsrf: boolean;
-  readonly csrfSecret: string;
-  readonly allowedOrigins: readonly string[];
-  readonly allowedHosts: readonly string[];
 };
 
+/**
+ * Keys whose presence selects the configured (non-inert) write profile. The
+ * HTTP-hardening keys in WRITE_HARDENING_KEYS are deliberately NOT listed here:
+ * a read-only HTTP deployment may set them without opting into the write profile.
+ */
 export const WRITE_CONFIG_KEYS = [
   'MCP_WRITES_ENABLED', 'MCP_WRITE_GATES_SIGNED', 'MCP_WRITE_KILL_SWITCH',
   'MCP_WRITE_OAUTH_ISSUER', 'MCP_WRITE_OAUTH_AUDIENCE', 'MCP_WRITE_OAUTH_CIMD_URL',
@@ -87,8 +89,13 @@ export const WRITE_CONFIG_KEYS = [
   'MCP_WRITE_MAX_WRITES_PER_HOUR', 'MCP_WRITE_MAX_BYTES_PER_EDIT',
   'MCP_WRITE_UPLOAD_MAX_BYTES', 'MCP_WRITE_UPLOAD_MIME_ALLOWLIST',
   'MCP_WRITE_AUDIT_SINK', 'MCP_WRITE_AUDIT_HMAC_SECRET', 'MCP_WRITE_AUDIT_RETENTION_DAYS',
-  'MCP_WRITE_TWO_PERSON_APPROVAL', 'MCP_WRITE_APPROVER_IDS', 'MCP_WRITE_CANARIES_REQUIRED',
-  'MCP_UPLOAD_TOU_SIGNED_BY',
+  'MCP_WRITE_TWO_PERSON_APPROVAL', 'MCP_WRITE_APPROVER_IDS', 'MCP_WRITE_APPROVER_SECRETS',
+  'MCP_WRITE_APPROVAL_TTL_SECONDS', 'MCP_UPLOAD_TOU_SIGNED_BY',
+] as const;
+
+/** Required alongside WRITE_CONFIG_KEYS whenever the write profile is configured. */
+export const WRITE_HARDENING_KEYS = [
+  'MCP_REQUIRE_ORIGIN', 'MCP_REQUIRE_CSRF', 'MCP_CSRF_SECRET', 'MCP_ALLOWED_ORIGINS', 'MCP_ALLOWED_HOSTS',
 ] as const;
 
 function required(env: NodeJS.ProcessEnv, key: string): string {
@@ -121,6 +128,28 @@ function secret(value: string, key: string): string {
   if (value.length < 32) throw new Error(`write config: ${key} must be at least 32 characters`);
   return value;
 }
+/** `id=secret` pairs; each secret is held by one approver out of band. */
+function approverSecrets(value: string, approverIds: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const entry of csv(value)) {
+    const index = entry.indexOf('=');
+    if (index <= 0) throw new Error('write config: MCP_WRITE_APPROVER_SECRETS must be `approverId=secret` pairs');
+    const id = entry.slice(0, index);
+    const pairSecret = entry.slice(index + 1);
+    if (pairSecret.length < 16) {
+      throw new Error(`write config: approver secret for '${id}' must be at least 16 characters`);
+    }
+    if (out[id] !== undefined) throw new Error(`write config: duplicate approver secret for '${id}'`);
+    out[id] = pairSecret;
+  }
+  for (const id of approverIds) {
+    if (out[id] === undefined) throw new Error(`write config: no MCP_WRITE_APPROVER_SECRETS entry for approver '${id}'`);
+  }
+  for (const id of Object.keys(out)) {
+    if (!approverIds.includes(id)) throw new Error(`write config: approver secret for unconfigured approver '${id}'`);
+  }
+  return out;
+}
 function noWildcard(values: readonly string[], key: string): void {
   if (values.length === 0 || values.some((value) => value.includes('*'))) {
     throw new Error(`write config: ${key} must be an explicit, non-wildcard allowlist`);
@@ -129,6 +158,8 @@ function noWildcard(values: readonly string[], key: string): void {
 
 /** Default sign-off record path. Absent in this repository by design. */
 export const WRITES_SIGNOFF_PATH = path.resolve(process.cwd(), 'write-security', 'signoff.md');
+/** Default upload ToU checklist path (G8). */
+export const UPLOAD_TOU_PATH = path.resolve(process.cwd(), 'write-security', 'upload-tou-checklist.md');
 
 /**
  * WP2 helper — does a GENUINE human-signed artefact exist? A decision record
@@ -148,15 +179,41 @@ export function hasGenuineSignedRecord(
   }
 }
 
+/**
+ * G8 — does the upload ToU checklist carry a signature line naming exactly the
+ * configured signatory? A configured string alone is not a sign-off.
+ */
+export function hasGenuineUploadSignoff(
+  filePath: string,
+  signedBy: string,
+  readFile: (file: string) => string = (file) => readFileSync(file, 'utf8'),
+): boolean {
+  const expected = signedBy.trim();
+  if (expected.length === 0) return false;
+  try {
+    const text = readFile(filePath);
+    return new RegExp(`^[\\t ]*Signature:[\\t ]*${escapeRegExp(expected)}[\\t ]*$`, 'm').test(text);
+  } catch {
+    return false;
+  }
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 export type WriteConfigDeps = {
   signoffPresent?: (path: string) => boolean;
-  /**
-   * Optional genuine-signature check used by the existing boot rule. Defaults
-   * to the previous existence-only posture so no current deployment is
-   * weakened or newly blocked; supply `hasGenuineSignedRecord` to enforce it.
-   */
+  /** Genuine-signature check for the gate record. Defaults to the strict check. */
   genuineSignedRecord?: (path: string) => boolean;
+  /** Genuine-signature check for the upload ToU checklist. Defaults to the strict check. */
+  genuineUploadSignoff?: (path: string, signedBy: string) => boolean;
 };
+
+/** True when any WRITE_CONFIG_KEYS key is set, i.e. the non-inert write profile is selected. */
+export function isWriteProfileConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !isReadOnlyProfile(env) && WRITE_CONFIG_KEYS.some((key) => env[key] !== undefined);
+}
 
 /** Returns `null` in the default read-only deployment (no write config object at all). */
 export function loadWriteConfig(
@@ -164,8 +221,7 @@ export function loadWriteConfig(
   deps: WriteConfigDeps = {},
 ): WriteConfig | null {
   if (isReadOnlyProfile(env)) return null;
-  const anyWriteKey = WRITE_CONFIG_KEYS.some((key) => env[key] !== undefined);
-  if (!anyWriteKey) return inertWriteConfig();
+  if (!isWriteProfileConfigured(env)) return inertWriteConfig();
 
   const gatesSigned = boolEnv(env, 'MCP_WRITE_GATES_SIGNED', false);
   const killSwitchRaw = env['MCP_WRITE_KILL_SWITCH'] ?? 'engaged';
@@ -176,7 +232,7 @@ export function loadWriteConfig(
     throw new Error('write config: kill switch may not be released while gates are unsigned');
   }
   const signoffPresent = deps.signoffPresent ?? ((file: string) => existsSync(file));
-  const genuineSignedRecord = deps.genuineSignedRecord ?? (() => true);
+  const genuineSignedRecord = deps.genuineSignedRecord ?? hasGenuineSignedRecord;
   if (!gatesSigned || !signoffPresent(WRITES_SIGNOFF_PATH) || !genuineSignedRecord(WRITES_SIGNOFF_PATH)) {
     throw new Error('write config: signed gate record is required before writes may be enabled (AC-155)');
   }
@@ -199,8 +255,16 @@ export function loadWriteConfig(
   }
   const approverIds = csv(required(env, 'MCP_WRITE_APPROVER_IDS'));
   if (new Set(approverIds).size < 2) throw new Error('write config: at least two distinct approvers are required');
+  const secrets = approverSecrets(required(env, 'MCP_WRITE_APPROVER_SECRETS'), approverIds);
+  const approvalTtl = intEnv(env, 'MCP_WRITE_APPROVAL_TTL_SECONDS', 900);
+  if (approvalTtl > 900) throw new Error('write config: MCP_WRITE_APPROVAL_TTL_SECONDS may not exceed 900 s');
   const mime = csv(env['MCP_WRITE_UPLOAD_MIME_ALLOWLIST'] ?? 'image/png,image/jpeg,image/gif');
   noWildcard(mime, 'MCP_WRITE_UPLOAD_MIME_ALLOWLIST');
+
+  const auditSinkRaw = required(env, 'MCP_WRITE_AUDIT_SINK');
+  if (!sinkKindFromConfig(auditSinkRaw)) {
+    throw new Error(`write config: MCP_WRITE_AUDIT_SINK '${auditSinkRaw}' is not one of ${ANCHOR_SINK_KINDS.join(', ')}`);
+  }
 
   const retention = intEnv(env, 'MCP_WRITE_AUDIT_RETENTION_DAYS', 365);
   if (retention < 365) throw new Error('write config: audit retention must be >= 365 days');
@@ -210,6 +274,12 @@ export function loadWriteConfig(
   if (capabilityTtl > 300) throw new Error('write config: capability TTL may not exceed 300 s');
   const tokenTtl = intEnv(env, 'MCP_WRITE_TOKEN_MAX_TTL_SECONDS', 900);
   if (tokenTtl > 900) throw new Error('write config: token TTL may not exceed 900 s');
+
+  const uploadTouSignedBy = required(env, 'MCP_UPLOAD_TOU_SIGNED_BY');
+  const genuineUploadSignoff = deps.genuineUploadSignoff ?? hasGenuineUploadSignoff;
+  if (!genuineUploadSignoff(UPLOAD_TOU_PATH, uploadTouSignedBy)) {
+    throw new Error('write config: a genuine upload licence/ToU signature matching MCP_UPLOAD_TOU_SIGNED_BY is required in write-security/upload-tou-checklist.md (G8)');
+  }
 
   if (env['MCP_REQUIRE_ORIGIN'] !== 'true' || env['MCP_REQUIRE_CSRF'] !== 'true') {
     throw new Error('write config: MCP_REQUIRE_ORIGIN and MCP_REQUIRE_CSRF must be true for writes');
@@ -248,16 +318,8 @@ export function loadWriteConfig(
     auditRetentionDays: retention,
     twoPersonApproval: boolEnv(env, 'MCP_WRITE_TWO_PERSON_APPROVAL', true),
     approverIds,
-    canariesRequired: boolEnv(env, 'MCP_WRITE_CANARIES_REQUIRED', true),
-    uploadTouSignedBy: required(env, 'MCP_UPLOAD_TOU_SIGNED_BY'),
-    requireOrigin: true,
-    requireCsrf: true,
-    csrfSecret: (() => {
-      const value = required(env, 'MCP_CSRF_SECRET');
-      if (value.length < 16) throw new Error('write config: MCP_CSRF_SECRET must be at least 16 characters');
-      return value;
-    })(),
-    allowedOrigins,
-    allowedHosts,
+    approverSecrets: secrets,
+    approvalTtlSeconds: approvalTtl,
+    uploadTouSignedBy,
   };
 }

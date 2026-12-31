@@ -32,19 +32,38 @@ function decode<T>(raw: string, secret: string, label: 'confirmation_invalid' | 
   }
 }
 
-/** Single-use jti ledger with an independently managed deny-list. */
+/**
+ * Single-use jti ledger with an independently managed deny-list (G3/G4/G12).
+ *
+ * Entries older than `retentionMs` can no longer be presented: every state or
+ * capability that carries them has expired. Pruning them keeps the ledger
+ * bounded for a long-running server (M-22) without weakening replay protection.
+ */
 export class JtiLedger {
-  private readonly used = new Set<string>();
-  private readonly denied = new Set<string>();
+  private readonly used = new Map<string, number>();
+  private readonly denied = new Map<string, number>();
+  /** Prune once this many entries have accumulated. */
+  private static readonly PRUNE_THRESHOLD = 512;
 
-  consume(jti: string): boolean {
+  constructor(private readonly retentionMs: number = 900_000) {
+    if (!Number.isFinite(retentionMs) || retentionMs <= 0) throw new RangeError('jti retention must be a positive number');
+  }
+
+  private prune(now: number): void {
+    if (this.used.size < JtiLedger.PRUNE_THRESHOLD && this.denied.size < JtiLedger.PRUNE_THRESHOLD) return;
+    for (const [jti, at] of this.used) if (now - at > this.retentionMs) this.used.delete(jti);
+    for (const [jti, at] of this.denied) if (now - at > this.retentionMs) this.denied.delete(jti);
+  }
+
+  consume(jti: string, now: number = Date.now()): boolean {
+    this.prune(now);
     if (this.denied.has(jti) || this.used.has(jti)) return false;
-    this.used.add(jti);
+    this.used.set(jti, now);
     return true;
   }
-  deny(jti: string): void { this.denied.add(jti); }
+  deny(jti: string, now: number = Date.now()): void { this.prune(now); this.denied.set(jti, now); }
   isDenied(jti: string): boolean { return this.denied.has(jti); }
-  isUsed(jti: string): boolean { return this.used.has(jti); }
+  get size(): number { return this.used.size; }
 }
 
 export type RequestStatePayload = {
@@ -90,7 +109,7 @@ export class RequestStates {
         || canonical(state.target) !== canonical(expected.target) || state.params_hash !== expected.params_hash) {
       throwWrite('confirmation_invalid', 'The confirmation state is bound to different inputs.');
     }
-    if (!this.ledger.consume(state.jti)) {
+    if (!this.ledger.consume(state.jti, now)) {
       throwWrite('confirmation_invalid', 'The confirmation state has already been used or revoked.');
     }
     return state;
@@ -128,7 +147,11 @@ export class Capabilities {
     } satisfies CapabilityClaims);
   }
 
-  verify(raw: string, expected: Pick<CapabilityClaims, 'actor' | 'tool' | 'target' | 'scope'>): CapabilityClaims {
+  verify(
+    raw: string,
+    expected: Pick<CapabilityClaims, 'actor' | 'tool' | 'target' | 'scope'>
+      & Partial<Pick<CapabilityClaims, 'content_hash' | 'base_revision' | 'approvals'>>,
+  ): CapabilityClaims {
     const claims = decode<CapabilityClaims>(raw, this.secret, 'capability_invalid');
     const now = this.clock();
     if (claims.v !== 1 || typeof claims.jti !== 'string' || now > claims.exp || now < (claims.iat ?? 0)) {
@@ -138,7 +161,18 @@ export class Capabilities {
         || canonical(claims.target) !== canonical(expected.target) || claims.scope !== expected.scope) {
       throwWrite('capability_invalid', 'The capability token is scoped to another actor, tool, target or scope.');
     }
-    if (this.ledger.isDenied(claims.jti) || !this.ledger.consume(claims.jti)) {
+    // L-13: the capability is bound to the exact content, base revision and
+    // approvals it was issued for, not only to actor/tool/target/scope.
+    if (expected.content_hash !== undefined && claims.content_hash !== expected.content_hash) {
+      throwWrite('capability_invalid', 'The capability token was issued for different content.');
+    }
+    if (expected.base_revision !== undefined && claims.base_revision !== expected.base_revision) {
+      throwWrite('capability_invalid', 'The capability token was issued for a different base revision.');
+    }
+    if (expected.approvals !== undefined && canonical(claims.approvals) !== canonical(expected.approvals)) {
+      throwWrite('capability_invalid', 'The capability token was issued for different approvals.');
+    }
+    if (this.ledger.isDenied(claims.jti) || !this.ledger.consume(claims.jti, now)) {
       throwWrite('capability_invalid', 'The capability token was revoked or already used.');
     }
     return claims;

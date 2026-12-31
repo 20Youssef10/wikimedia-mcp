@@ -105,7 +105,11 @@ function registryEntries(payload) {
   return Array.isArray(servers) ? servers : [];
 }
 
+// Registry entries nest their identity under `server` (`{ server: { name, … }, status }`).
 function entryIdentity(entry) {
+  const server = entry?.server;
+  if (typeof server?.name === 'string') return server.name;
+  if (typeof server?.id === 'string') return server.id;
   if (typeof entry?.name === 'string') return entry.name;
   if (typeof entry?.id === 'string') return entry.id;
   return JSON.stringify(entry).slice(0, 120);
@@ -317,6 +321,13 @@ async function main() {
 
   writeFileSync(OUT, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
   console.log(`Group D watch report written: ${OUT}`);
+  // A run in which every upstream observation failed carries no signal: make
+  // the exit code say so instead of reporting a clean "STEADY" (L-S1).
+  const allObservations = [...registry.observations, ...npmObservations, github.issues, github.repositories];
+  if (allObservations.length > 0 && allObservations.every((item) => !item.ok)) {
+    console.error('Group D watch: every upstream observation failed; the report carries no signal.');
+    process.exitCode = 1;
+  }
   console.log(`overall_status=${report.overall_status} registry_live_entries=${registry.distinct_active_live_change_entries} dedicated_downloads=${npmObservations.find((i) => i.package === NPM_PACKAGES.dedicated)?.downloads_last_month ?? 'n/a'} warnings=${warnings.length}`);
 }
 

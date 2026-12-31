@@ -3,7 +3,7 @@
 **Target protocol revision:** MCP `2026-07-28`
 **Date executed:** 2026-11-21
 **Host:** Termux (aarch64), Node v24.22.2, npm 11.19.1
-**Working directory for verification:** `/tmp/opencode/sdk-verify` (clean; project `node_modules` NOT inspected)
+**Working directory for verification:** a clean temporary directory (project `node_modules` not inspected)
 
 ---
 
@@ -28,7 +28,7 @@ verified and are pinned exactly. The v1 maintenance line was rejected with evide
 ## Step 1 — `npm pack` into a clean directory
 
 ```
-mkdir -p /tmp/opencode/sdk-verify && cd /tmp/opencode/sdk-verify
+mkdir -p /tmp/sdk-verify && cd /tmp/sdk-verify
 npm pack @modelcontextprotocol/sdk@1.32.2      # tarball 616330 bytes, 701 files
 npm view @modelcontextprotocol/sdk dist-tags   # { "latest": "1.32.2" }
 npm view @modelcontextprotocol/server version  # 2.4.0
@@ -111,10 +111,15 @@ CI re-runs steps 2–3 on a clean install as a supply-chain drift guard.
 
 ## Post-install verification (executed 2026-11-21)
 
+> This is a dated snapshot of one verification run. Counts below (nine tools,
+> 132 tests) describe the repository at that date; the current catalogue is 28
+> tools and the current test counts are printed by `npm test` and recorded in
+> `src/cli/gate-status.ts`.
+
 ### Install
 
 ```
-cd wikimedia-mcp && npm install
+npm ci
 added 202 packages, audited 203, found 0 vulnerabilities
 npm ls zod   -> zod@4.6.7 deduped across client, server, core and root (ONE copy)
 ```

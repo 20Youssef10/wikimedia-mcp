@@ -2,9 +2,8 @@ import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { WikimediaClient } from '../../src/upstream/client.js';
 import { testConfig } from '../helpers/test-env.js';
-import { startTestHttp, rpc } from '../helpers/raw-http.js';
-import { assertWritesActivatable } from '../../src/write/server.js';
-import { WRITES_SIGNOFF_PATH } from '../../src/write/config.js';
+import { rpc, rpcErrorCode, startTestHttp } from '../helpers/raw-http.js';
+import { hasGenuineSignedRecord, WRITES_SIGNOFF_PATH } from '../../src/write/config.js';
 import { writeHarness } from './harness.js';
 import type { ToolResponse } from '../../src/types.js';
 
@@ -31,6 +30,7 @@ describe('AC-146 / G8 — upload licence and ToU sign-off', () => {
     expect(result.structuredContent).toMatchObject({ executed: true, action: 'upload' });
     const mutation = h.transport.mutations[0]!;
     expect(mutation.action).toBe('upload');
+    expect(mutation.params['token']).toBe('server-csrf-token');
     expect(mutation.params['text']).toContain('CC-BY-SA-4.0');
     expect(mutation.params['text']).toContain('Author (2026)');
     expect((result.structuredContent as Record<string, unknown>)['sha1']).toBeTruthy();
@@ -88,7 +88,8 @@ describe('AC-148 / G7 — edit_page execution and rollback evidence', () => {
 
 describe('AC-149 / G7+G11 — move_page', () => {
   it('sends action=move with both titles and requires approvals', async () => {
-    const h = writeHarness();
+    // movetalk also moves the talk page, so namespace 1 must be allowlisted (M-4).
+    const h = writeHarness({ allowedNamespaces: [0, 1, 6] });
     const { result } = await h.fullFlow('move_page', {
       project: 'testwiki', from: 'Old', to: 'New', reason: 'rename', movetalk: true, noredirect: false,
     });
@@ -131,7 +132,11 @@ describe('AC-152 / G7+G8+G11 — upload_file transport', () => {
     const h = writeHarness({ uploadTouSignedBy: 'Compliance Owner (Role, 2026-11-21)' });
     const { result } = await h.fullFlow('upload_file', UPLOAD);
     expect(result.structuredContent).toMatchObject({ executed: true, action: 'upload' });
-    expect(h.transport.mutations[0]?.params['file']).toBe(PNG);
+    // The file travels as decoded bytes (M-11), never as base64 text.
+    expect(h.transport.mutations[0]?.file?.bytes.equals(Buffer.from(PNG, 'base64'))).toBe(true);
+    expect(h.transport.mutations[0]?.file?.mime).toBe('image/png');
+    expect(h.transport.mutations[0]?.params['file']).toBeUndefined();
+    expect(h.transport.mutations[0]?.params['token']).toBe('server-csrf-token');
     expect(h.transport.mutations[0]?.params['filename']).toBe('File:Test.png');
   });
 });
@@ -160,7 +165,7 @@ describe('AC-154 / G10 — header validation on the write deployment profile', (
       const response = await rpc(server.url, {
         id: 1, method: 'tools/call', params: { name: 'get_summary', arguments: { title: 'Earth' } },
       }, { nameHeader: 'get_page' });
-      expect(response.body['error']?.['code']).toBe(-32020);
+      expect(rpcErrorCode(response)).toBe(-32020);
     } finally {
       await server.close();
       client.close();
@@ -169,8 +174,94 @@ describe('AC-154 / G10 — header validation on the write deployment profile', (
 });
 
 describe('AC-155 / G1 — hard block, no shipped write tools', () => {
-  it('requires a signed gate record and refuses registration when absent', () => {
-    expect(() => assertWritesActivatable(writeHarness().config, false)).toThrow();
+  it('ships a sign-off record that is explicitly unsigned, so the genuine-signature check fails closed', () => {
     expect(existsSync(WRITES_SIGNOFF_PATH)).toBe(true);
+    expect(hasGenuineSignedRecord(WRITES_SIGNOFF_PATH)).toBe(false);
+  });
+});
+
+describe('H-6/H-8/M-4/M-6/M-10/M-12 — transport truth, audit-on-rejection and verified limits', () => {
+  const EDIT = { project: 'testwiki', title: 'Sandbox', text: 'new body', summary: 's' };
+
+  it('does not report an API-level rejection (HTTP 200 + error body) as executed', async () => {
+    const h = writeHarness();
+    h.transport.mutateOk = false;
+    h.transport.apiErrorCode = 'editconflict';
+    const { result } = await h.fullFlow('edit_page', EDIT);
+    expect(code(result)).toBe('target_changed');
+    expect(h.audit.all.some((event) => event.outcome === 'executed')).toBe(false);
+    expect(h.audit.all.some((event) => event.outcome === 'failed' && event.error_code === 'target_changed')).toBe(true);
+  });
+
+  it('audits every gate rejection as denied/halted, including unauthenticated calls', async () => {
+    const halted = writeHarness({ killSwitch: 'engaged' });
+    expect(code(await halted.invoke('edit_page', EDIT))).toBe('write_halted');
+    expect(halted.audit.all.map((event) => [event.outcome, event.error_code])).toContainEqual(['halted', 'write_halted']);
+
+    const noToken = writeHarness();
+    const preview = await noToken.invoke('edit_page', EDIT, { token: '' });
+    expect(code(preview)).toBe('authentication_required');
+    expect(noToken.audit.all[0]).toMatchObject({ outcome: 'denied', error_code: 'authentication_required', tool: 'edit_page' });
+    expect(JSON.stringify(noToken.audit.all[0])).not.toContain('requester-1');
+  });
+
+  it('enforces the namespace MediaWiki reports, not the one guessed from the title', async () => {
+    const h = writeHarness({ allowedNamespaces: [0] });
+    h.transport.namespace = 10; // upstream says this title lives in Template:
+    expect(code(await h.invoke('edit_page', EDIT))).toBe('blast_radius_exceeded');
+    expect(h.transport.mutations).toHaveLength(0);
+  });
+
+  it('requires the talk-page namespace when movetalk moves it', async () => {
+    const h = writeHarness({ allowedNamespaces: [0] });
+    const outcome = await h.invoke('move_page', { project: 'testwiki', from: 'Sandbox', to: 'Sandbox2', reason: 'r' });
+    expect(code(outcome)).toBe('blast_radius_exceeded');
+  });
+
+  it('refuses to create a page with edit_page', async () => {
+    const h = writeHarness();
+    h.transport.exists = false;
+    expect(code(await h.invoke('edit_page', EDIT))).toBe('page_not_found');
+  });
+
+  it('sends nocreate and basetimestamp so a newer revision is never overwritten', async () => {
+    const h = writeHarness();
+    const { result } = await h.fullFlow('edit_page', EDIT);
+    expect(result.structuredContent).toMatchObject({ executed: true });
+    expect(h.transport.mutations[0]?.params['nocreate']).toBe('1');
+    expect(h.transport.mutations[0]?.params['basetimestamp']).toBe('2026-11-01T00:00:00Z');
+    expect(h.transport.mutations[0]?.params['token']).toBe('server-csrf-token');
+  });
+
+  it('resets the hourly write quota after the window elapses', async () => {
+    let now = Date.now();
+    const h = writeHarness({ maxWritesPerHour: 2 });
+    h.runtime.countWrite(now);
+    h.runtime.countWrite(now);
+    expect(h.runtime.writesInWindow(now)).toBe(2);
+    expect(code(await h.invoke('edit_page', EDIT))).toBe('blast_radius_exceeded');
+    now += 2 * 3_600_000; // one hour later the window has rolled
+    expect(h.runtime.writesInWindow(now)).toBe(0);
+    h.runtime.countWrite(now);
+    expect(h.runtime.writesInWindow(now)).toBe(1);
+  });
+
+  it('enforces the deployment scope allowlist per tool', async () => {
+    const h = writeHarness({ scopes: ['edit'] });
+    expect(code(await h.invoke('delete_page', { project: 'testwiki', title: 'Sandbox', reason: 'r', base_revision: 100 }))).toBe('insufficient_scope');
+  });
+
+  it('refuses to disable two-person approval through MCP_WRITE_TWO_PERSON_APPROVAL=false', async () => {
+    const h = writeHarness({ twoPersonApproval: false });
+    const { result } = await h.fullFlow('delete_page', { project: 'testwiki', title: 'Sandbox', reason: 'r', base_revision: 100 });
+    expect(code(result)).toBe('approval_required');
+    expect(h.transport.mutations).toHaveLength(0);
+    expect(h.audit.all.some((event) => event.outcome === 'executed')).toBe(false);
+  });
+
+  it('rejects an upload whose bytes do not match the declared MIME type', async () => {
+    const h = writeHarness({ uploadTouSignedBy: 'Compliance Owner (Role, 2026-11-21)' });
+    const notPng = Buffer.from('GIF89a' + 'x'.repeat(20)).toString('base64');
+    expect(code(await h.invoke('upload_file', { ...UPLOAD, content_base64: notPng }))).toBe('validation_error');
   });
 });

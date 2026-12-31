@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DAY_ONE_CONFIG_KEYS, isLoopbackHost, loadConfig } from '../../src/config.js';
 import { sparqlEndpointPlan, shouldSwitchEndpoint } from '../../src/upstream/wikidata-sparql.js';
-import { attributionPlan, isBetaMiss } from '../../src/upstream/attribution.js';
+import { attributionPlan } from '../../src/upstream/attribution.js';
 import { testConfig } from '../helpers/test-env.js';
 
 describe('configuration (report 09 §2.6)', () => {
@@ -80,7 +80,10 @@ describe('configuration (report 09 §2.6)', () => {
     const plan = sparqlEndpointPlan(testConfig());
     expect(plan.endpoints[0]).toBe('https://query.wikidata.org/sparql');
     expect(plan.endpoints).toContain('https://query-next.wikidata.org/sparql');
-    expect(shouldSwitchEndpoint(403, 'Unauthorized User-Agent')).toBe(true);
+    expect(shouldSwitchEndpoint(403)).toBe(true);
+    expect(shouldSwitchEndpoint(401)).toBe(true);
+    expect(shouldSwitchEndpoint(404)).toBe(true);
+    expect(shouldSwitchEndpoint(502)).toBe(true);
     expect(shouldSwitchEndpoint(429)).toBe(false);
     expect(shouldSwitchEndpoint(503)).toBe(false);
   });
@@ -89,7 +92,5 @@ describe('configuration (report 09 §2.6)', () => {
     const plan = attributionPlan(testConfig());
     expect(plan.apiVersion).toBe('v0-beta');
     expect(plan.signalUrl('en.wikipedia.org', 'Earth')).toContain('/attribution/v0-beta/pages/Earth/signals');
-    expect(isBetaMiss(404, 'rest-no-match')).toBe(true);
-    expect(isBetaMiss(404, 'other')).toBe(false);
   });
 });

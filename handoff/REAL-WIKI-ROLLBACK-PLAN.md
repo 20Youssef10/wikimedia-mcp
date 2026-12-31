@@ -2,9 +2,9 @@
 
 **Status: NOT PERFORMED. REQUIRES OPERATOR EXECUTION. NO REAL WIKI WRITE HAS EVER BEEN PERFORMED BY THIS PROJECT.**
 
-Dry-run and diff preview are fixture-evidenced only; rollback execution against a real wiki is **untested** (`write-security/signoff.md:16-17`, report 17 §"Report 08 §7 verification items" item 10). This document is a plan for a human operator to execute on `test.wikipedia.org` or a private wiki. It does not authorise a write, does not invent results, and records no signatures.
+Dry-run and diff preview are fixture-evidenced only; rollback execution against a real wiki is **untested** (`write-security/signoff.md`, section "G7 — rollback"; report 17 §"Report 08 §7 verification items", item 10). This document is a plan for a human operator to execute on `test.wikipedia.org` or a private wiki. It does not authorise a write, does not invent results, and records no signatures.
 
-**Grounding:** `write-security/rollback-runbooks.md`, research report 08 §6.2 G7 / §7, report 16 §2.6 / AC-147-ish rollback path, report 17, `src/write/handlers.ts` (dry-run path), `src/write/config.ts:164-170` (testwiki-only project allowlist).
+**Grounding:** `write-security/rollback-runbooks.md`, research report 08 §6.2 G7 / §7, report 16 §2.6 / AC-147-ish rollback path, report 17, `src/write/handlers.ts` (dry-run path), `src/write/config.ts` (`loadWriteConfig`: the `MCP_WRITE_ALLOWED_PROJECTS` check that accepts only `testwiki`).
 
 ---
 

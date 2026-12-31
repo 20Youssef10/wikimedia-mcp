@@ -72,7 +72,9 @@ export async function withRetry<T>(
       randomize: false,
       onFailedAttempt: async ({ error, attemptNumber }) => {
         if (!(error instanceof UpstreamError)) return;
-        if (error.status !== 429 && error.status !== 503 && error.status !== 0) return;
+        // M-20: every transient class waits — 429 honours Retry-After in full,
+        // and 5xx/network failures (not only 503) back off with jitter.
+        if (error.status !== 429 && !(error.status >= 500) && error.status !== 0) return;
         const delay = error.status === 429
           ? (error.retryAfterMs ?? config.retryAfterFallbackMs)
           : jitteredBackoff(attemptNumber, config.baseMs, config.maxMs);

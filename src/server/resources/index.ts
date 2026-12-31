@@ -1,4 +1,9 @@
 import type { McpServer } from '@modelcontextprotocol/server';
+import {
+  SERVER_NAME, SERVER_VERSION, SUPPORTED_PROTOCOL_VERSION, activeToolNames,
+} from '../tools/registry.js';
+import { WRITE_TOOL_NAMES, type WriteToolName } from '../../write/constants.js';
+import { isReadOnlyProfile } from '../../write/config.js';
 
 /** Minimal Phase 1 resources: a static capability/status document. */
 export function registerMinimalResources(server: McpServer): void {
@@ -15,11 +20,13 @@ export function registerMinimalResources(server: McpServer): void {
         uri: uri.href,
         mimeType: 'application/json',
         text: JSON.stringify({
-          name: 'wikimedia-mcp',
-          version: '3.0.0',
-          protocolVersion: '2026-07-28',
-          tools: 9,
-          readOnly: true,
+          // L-2: derived from the live catalogue and the exported constants, never hardcoded.
+          name: SERVER_NAME,
+          version: SERVER_VERSION,
+          protocolVersion: SUPPORTED_PROTOCOL_VERSION,
+          tools: activeToolNames().length,
+          write_tools: activeToolNames().filter((name) => WRITE_TOOL_NAMES.includes(name as WriteToolName)).length,
+          readOnly: isReadOnlyProfile(),
         }),
       }],
     }),

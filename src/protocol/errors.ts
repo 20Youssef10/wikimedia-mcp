@@ -38,6 +38,8 @@ const DEFAULT_ACTIONS: Partial<Record<ToolErrorCode, string>> = {
   invalid_external_id: 'Check the identifier format for the chosen scheme and retry.',
   unsupported_scheme: 'Use one of: doi, pmid, orcid, openalex, imdb.',
   entity_not_found: 'Check the QID, or call wikidata_search_entities to find one.',
+  // Reserved by contract 10 §7: a valid identifier with zero matches is a
+  // success (`qid: null`, empty `matches`), so this code is never emitted today.
   external_id_not_found: 'Check the identifier and scheme, or call wikidata_search_entities instead.',
   invalid_query: 'Use a single portable SPARQL 1.1 SELECT with only the wikibase:label service.',
   query_limit_required: 'Supply a positive inline LIMIT or a positive `limit` argument.',
@@ -158,8 +160,50 @@ export function mapHttpStatus(
   });
 }
 
-export function isToolError(value: unknown): value is ToolError {
-  return typeof value === 'object' && value !== null
-    && typeof (value as ToolError).code === 'string'
-    && typeof (value as ToolError).message === 'string';
+
+/**
+ * H-4: map ANY unsuccessful upstream response to a tool error, or return null
+ * when the response is a usable success. Covers non-2xx statuses and the Action
+ * API's habit of answering HTTP 200 with an `error` object. Never echoes the
+ * upstream body; only the API error code (a closed vocabulary) is kept.
+ */
+export function upstreamFailure(
+  status: number,
+  json: unknown,
+  context: { title?: string; source?: string; backend?: string; retryAfterSeconds?: number | null } = {},
+): ToolError | null {
+  if (status < 200 || status > 299) return mapHttpStatus(status, context);
+  if (json !== null && typeof json === 'object' && !Array.isArray(json)) {
+    const apiError = (json as Record<string, unknown>)['error'];
+    if (apiError !== null && typeof apiError === 'object' && !Array.isArray(apiError)) {
+      const code = (apiError as Record<string, unknown>)['code'];
+      const apiCode = typeof code === 'string' ? code : 'unknown';
+      const missing = /missing|nosuch|notfound|not_found|invalidtitle/i.test(apiCode);
+      if (missing) return mapHttpStatus(404, context);
+      return toolError('validation_error', 'The upstream request was rejected as invalid. Check the supplied arguments.', {
+        retryable: false,
+        details: { http_status: status, api_code: apiCode, backend: context.backend ?? 'wikimedia' },
+      });
+    }
+  }
+  return null;
+}
+
+/** Throw the mapped error for a non-successful upstream response. */
+export function requireUpstreamOk(
+  status: number,
+  json: unknown,
+  context: { title?: string; source?: string; backend?: string; retryAfterSeconds?: number | null },
+): void {
+  const failure = upstreamFailure(status, json, context);
+  if (failure !== null) throw Object.assign(new Error(failure.message), { toolError: failure });
+}
+
+/**
+ * Cancellation detection that does not depend on the abort reason's class:
+ * the inbound signal having fired is authoritative (M-21).
+ */
+export function isCancellation(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted === true) return true;
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
 }

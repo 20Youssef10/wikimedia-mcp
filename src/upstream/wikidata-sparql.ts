@@ -35,11 +35,13 @@ export function sparqlEndpointPlan(config: Config): SparqlEndpointPlan {
   };
 }
 
-/** Fallback policy: 403/401/404/5xx/timeout switch endpoint; 429/503 do not. */
-export function shouldSwitchEndpoint(status: number, body = ''): boolean {
-  if (status === 429 || status === 503) return false;
-  if (status === 403 && body.includes('Unauthorized User-Agent')) return true;
-  return status === 401 || status === 404 || status >= 500;
+/**
+ * Fallback policy (§4.7): 429/503 stay on the endpoint and retry; every other
+ * non-2xx status (401/403/404/5xx/3xx) advances to the next endpoint. Exposed
+ * for the contract tests; the runner applies it directly.
+ */
+export function shouldSwitchEndpoint(status: number): boolean {
+  return status !== 429 && status !== 503;
 }
 
 /**
@@ -299,9 +301,8 @@ export function guardQuery(
     triplePatterns, unionClauses, optionalDepth, propertyPaths, filters, subqueryDepth, complexityScore: score,
   };
   const breaches = (Object.keys(observed) as Array<keyof typeof observed>)
-    .filter((key) => observed[key] > COMPLEXITY_LIMITS[key])
-    .concat(optionalDepth > COMPLEXITY_LIMITS.optionalDepth ? ['optionalDepth'] as const : []);
-  if (breaches.length > 0 || query.length > maxQueryLength) {
+    .filter((key) => observed[key] > COMPLEXITY_LIMITS[key]);
+  if (breaches.length > 0) {
     throw new SparqlGuardError('query_too_complex',
       `The SPARQL query exceeds the local complexity budget (${[...new Set(breaches)].join(', ')}).`,
       limitsFor(maxQueryLength, { ...observed, queryLength: query.length }));
@@ -342,7 +343,12 @@ export function guardQuery(
       throw new SparqlGuardError('query_limit_required', '`limit` must be a positive integer.');
     }
     effectiveLimit = Math.min(paramLimit ?? Math.min(100, maxRows), maxRows);
-    effectiveQuery = `${query.replace(/\s+$/, '')} LIMIT ${effectiveLimit}`;
+    // M-1: inject after the last meaningful token (comments, strings and IRIs
+    // are masked before tokenising, so offsets are exact). Appending at the very
+    // end would land inside a trailing `# comment` and silently drop the LIMIT.
+    const lastToken = tokens[tokens.length - 1];
+    const insertAt = lastToken === undefined ? query.length : lastToken.end;
+    effectiveQuery = `${query.slice(0, insertAt)} LIMIT ${effectiveLimit}${query.slice(insertAt)}`;
   }
   return { effectiveQuery, effectiveLimit, warnings };
 }
@@ -484,6 +490,10 @@ export class SparqlRunner {
       if (cached !== undefined) return cached;
     }
     const timeoutMs = Math.min(options.timeoutMs ?? this.plan.timeoutMs, LABEL_SERVICE_TIMEOUT_MS);
+    // L-22: one deadline for the whole call, shared by every endpoint attempt
+    // and 429 retry, instead of a fresh `timeoutMs` budget per attempt.
+    const nowFn = this.options.now ?? Date.now;
+    const deadline = nowFn() + timeoutMs;
     let timedOut = false;
     let inboundAborted = false;
     const endpointClasses = this.plan.endpoints.map((url) => {
@@ -500,7 +510,12 @@ export class SparqlRunner {
           else options.signal.addEventListener('abort', onAbort, { once: true });
         }
         let completed = false;
-        const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+        const remainingMs = deadline - nowFn();
+        if (remainingMs <= 0) {
+          timedOut = true;
+          break;
+        }
+        const timer = setTimeout(() => { timedOut = true; controller.abort(); }, remainingMs);
         try {
           const raw = await this.client.outbound(() => this.wdqs(() => this.client.rawRequest(
             `${endpoint}?query=${encodeURIComponent(effectiveQuery)}&format=json`,
@@ -548,8 +563,10 @@ export class SparqlRunner {
             await this.sleep(retryAfterMs);
             continue;
           }
-          // 401/403/404/other-5xx/3xx: advance to the next endpoint, never echo the body.
-          break;
+          // 401/403/404/other-5xx/3xx: advance to the next endpoint (§4.7),
+          // never echoing the body. 429/503 were handled above.
+          if (shouldSwitchEndpoint(raw.status)) break;
+          continue;
         } catch (error) {
           if (error instanceof SparqlExecutionError) throw error;
           if (inboundAborted) {

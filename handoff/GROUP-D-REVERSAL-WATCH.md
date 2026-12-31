@@ -1,8 +1,8 @@
 # Group D reversal watch — monthly demand monitor
 
-**Status:** monitoring procedure. The watcher is **read-only**: all HTTP calls are GETs to public APIs; the only file it writes is `handoff/group-d-watch-report.json` next to the script. It has no credentials and cannot modify the registry, npm, GitHub or the server. It has **not** been run as part of this hand-off.
+**Status:** monitoring procedure. The watcher is **read-only**: all HTTP calls are GETs to public APIs; the only file it writes is `handoff/group-d-watch-report.json` next to the script. It has no credentials and cannot modify the registry, npm, GitHub or the server. It was first run on 2026-11-22 and most recently on 2026-12-31 (UTC); the committed `group-d-watch-report.json` next to this document is that latest run (`overall_status: STEADY`). Re-run it monthly.
 
-**Grounding:** `research/12-group-d-spike.md` §2 (demand re-check) and §6 (recommendation / reversal triggers), `README.md:385-408` (Group D tool feeds no nightly gate), research report 15 (contract v6.x).
+**Grounding:** `research/12-group-d-spike.md` §2 (demand re-check) and §6 (recommendation / reversal triggers), `README.md` §"Verification" (the Group D tool feeds no nightly gate), research report 15 (contract v6.x).
 
 ---
 
@@ -60,21 +60,21 @@ Exit codes: `0` = report written (including partial/incomplete runs, which are m
 From any working directory (paths are resolved relative to the script):
 
 ```sh
-node /data/data/com.termux/files/home/wiki-mcp/handoff/group-d-watch.mjs
-# writes /data/data/com.termux/files/home/wiki-mcp/handoff/group-d-watch-report.json
+node handoff/group-d-watch.mjs
+# writes handoff/group-d-watch-report.json
 ```
 
 Monthly cron example (e.g. 03:00 UTC on the 1st), alerting on the script's own exit code:
 
 ```cron
-0 3 1 * * cd /data/data/com.termux/files/home/wiki-mcp/handoff && node group-d-watch.mjs >> /var/log/wmcp-group-d-watch.log 2>&1
+0 3 1 * * cd <repository-root>/handoff && node group-d-watch.mjs >> /var/log/wmcp-group-d-watch.log 2>&1
 ```
 
 After each run, archive the report outside `handoff/` (the watcher overwrites the same path each month):
 
 ```sh
 STAMP=$(date -u +%Y%m%d)
-cp /data/data/com.termux/files/home/wiki-mcp/handoff/group-d-watch-report.json \
+cp handoff/group-d-watch-report.json \
    /srv/wmcp/group-d-watch/${STAMP}.json
 ```
 
@@ -83,7 +83,7 @@ Suggested check after the run:
 ```sh
 node --input-type=module -e '
 import { readFileSync } from "node:fs";
-const r = JSON.parse(readFileSync("/data/data/com.termux/files/home/wiki-mcp/handoff/group-d-watch-report.json", "utf8"));
+const r = JSON.parse(readFileSync("handoff/group-d-watch-report.json", "utf8"));
 console.log(r.overall_status, JSON.stringify(r.evaluations.map((e) => [e.id, e.status])));'
 ```
 

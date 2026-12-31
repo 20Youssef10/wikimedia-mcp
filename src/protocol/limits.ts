@@ -29,6 +29,21 @@ export function enforceResultLimit(payload: ToolPayload, maxBytes: number): Tool
     if (byteLength(result) <= maxBytes) return result;
   }
 
+  // M-17: result sets keyed by anything else (`statements`, `bindings`,
+  // `claims.P31`, `brand_marks`, …) are trimmed too instead of being dropped
+  // whole by the last-resort branch below.
+  for (const value of Object.values(result)) {
+    if (Array.isArray(value)) {
+      while (value.length > 0 && byteLength(result) > maxBytes) value.pop();
+    } else if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      for (const member of Object.values(value as Record<string, unknown>)) {
+        if (!Array.isArray(member)) continue;
+        while (member.length > 0 && byteLength(result) > maxBytes) member.pop();
+      }
+    }
+    if (byteLength(result) <= maxBytes) return result;
+  }
+
   // Last resort: retain only provenance and a title, never a licence claim loss.
   return {
     truncated: true,

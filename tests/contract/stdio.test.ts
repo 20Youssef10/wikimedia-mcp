@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RawStdioClient } from '../helpers/raw-stdio.js';
-import { TOOL_NAMES } from '../../src/server/tools/registry.js';
+import { activeToolNames } from '../../src/server/tools/registry.js';
 import { WRITE_TOOL_NAMES } from '../../src/write/constants.js';
 
 let client: RawStdioClient;
@@ -28,7 +28,7 @@ describe('transport parity over stdio (AC-32)', () => {
   it('AC-22/AC-23: tools/list exposes the nine tools with read-only annotations', async () => {
     const { body } = await client.request('tools/list', {}, 102);
     const tools = (body['result'] as Record<string, unknown>)['tools'] as Array<Record<string, unknown>>;
-    expect(tools.map((tool) => tool['name'])).toEqual(TOOL_NAMES);
+    expect(tools.map((tool) => tool['name'])).toEqual([...activeToolNames()]);
     for (const tool of tools) {
       const expected = (WRITE_TOOL_NAMES as readonly string[]).includes(String(tool['name']))
         ? { readOnlyHint: false, destructiveHint: true }

@@ -21,7 +21,7 @@ function cleanParams(testCase: CorpusCase): Record<string, unknown> {
 
 beforeAll(() => {
   harness = createWikidataHarness();
-  harness.server.listen({ onUnhandledRequest: 'bypass' });
+  harness.server.listen({ onUnhandledFrame: 'bypass' });
   harness.server.use(
     http.get(`${WB_REST}/search/items`, () => HttpResponse.json({ results: [{
       id: 'Q7259', 'display-label': { language: 'en', value: 'Ada Lovelace' },

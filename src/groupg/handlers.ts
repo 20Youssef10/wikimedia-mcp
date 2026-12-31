@@ -4,10 +4,10 @@ import type { ResolveResult, ToolErrorCode, ToolPayload, ToolResponse } from '..
 import { resolveTarget, ResolverError } from '../resolver.js';
 import { WikimediaClient, asRecord } from '../upstream/client.js';
 import { UpstreamError } from '../upstream/retry.js';
-import { toolError } from '../protocol/errors.js';
+import { toolError, requireUpstreamOk, isCancellation } from '../protocol/errors.js';
 import { errorToolResult, okToolResult } from '../protocol/result.js';
 import { enforceResultLimit } from '../protocol/limits.js';
-import { createPacedLane, REAL_CLOCK, type PacingClock } from '../upstream/pacing.js';
+import { REAL_CLOCK, sharedPacedLane, type PacingClock } from '../upstream/pacing.js';
 import {
   GEO_LIMITS, WARN, geoSearchProvenance, tableProvenance,
   revisionFromEtag, timestampFromLastModified, groupArticleUrl,
@@ -23,8 +23,14 @@ type G5Handler = (raw: Record<string, unknown>, signal?: AbortSignal) => Promise
 const FORBIDDEN_HOST_KEYS = ['host', 'api_url', 'endpoint', 'base_url', 'url'];
 
 /** Group G lane derived from the single global CONCURRENCY_LIMIT (no new keys). */
-function groupGPacing(config: Config, clock: PacingClock) {
-  return createPacedLane(Math.min(3, config.concurrencyLimit), 3, 3, clock);
+function groupGPacing(client: WikimediaClient, config: Config, clock: PacingClock) {
+  // M-18: one lane per client so the rate limit persists across requests.
+  return sharedPacedLane(client, 'group-g', Math.min(3, config.concurrencyLimit), 3, 3, clock);
+}
+
+/** L-27: fixed-point coordinate formatting (never exponent notation). */
+function formatCoordinate(value: number): string {
+  return Number(value.toFixed(6)).toString();
 }
 
 /** Every Group G error carries a non-empty, actionable hint (AC-115). */
@@ -107,6 +113,23 @@ function mapGroupGError(name: string, error: unknown): ToolResponse {
       });
     }
   }
+  if (error !== null && typeof error === 'object' && 'toolError' in error) {
+    const failure = (error as { toolError: import('../types.js').ToolError }).toolError;
+    return errorToolResult(failure.code, failure.message, {
+      retryable: failure.retryable,
+      retryAfterSeconds: failure.retry_after_seconds,
+      hint: failure.hint,
+      action: failure.action,
+      details: { ...failure.details, tool: name },
+    });
+  }
+  if (isCancellation(error)) {
+    return errorToolResult('timeout', 'The upstream request was cancelled or timed out. Retry the call.', {
+      retryable: true,
+      hint: 'Retry the call; consider a smaller limit or narrower query.',
+      details: { tool: name },
+    });
+  }
   if (error instanceof ResolverError) {
     const code: ToolErrorCode = error.kind === 'invalid_language' ? 'invalid_language' : 'invalid_project';
     return errorToolResult(code, error.message, {
@@ -138,13 +161,6 @@ function mapGroupGError(name: string, error: unknown): ToolResponse {
       retryable: error.status >= 500,
       hint: 'Retry the call shortly; if it persists, narrow the query.',
       details: { tool: name, http_status: error.status, backend: 'wikimedia' },
-    });
-  }
-  if (error instanceof Error && error.name === 'AbortError') {
-    return errorToolResult('timeout', 'The upstream request was cancelled or timed out. Retry the call.', {
-      retryable: true,
-      hint: 'Retry the call; consider a smaller limit or narrower query.',
-      details: { tool: name },
     });
   }
   return errorToolResult('internal_error', `An internal error occurred in ${name}. Retry with the correlation ID.`, {
@@ -204,7 +220,7 @@ export function createGroupGHandlers(
   options: { clock?: PacingClock } = {},
 ): Record<string, G5Handler> {
   const clock = options.clock ?? REAL_CLOCK;
-  const lane = groupGPacing(config, clock);
+  const lane = groupGPacing(client, config, clock);
 
   async function run<TInput>(
     name: string,
@@ -255,13 +271,15 @@ export function createGroupGHandlers(
         params.set('action', 'query');
         params.set('format', 'json');
         params.set('list', 'geosearch');
-        params.set('gscoord', `${input.latitude}|${input.longitude}`);
+        // L-27: fixed-point formatting; a JS number would serialize tiny values as `1e-7`.
+        params.set('gscoord', `${formatCoordinate(input.latitude)}|${formatCoordinate(input.longitude)}`);
         params.set('gsradius', String(input.radius_m));
         params.set('gsnamespace', String(input.namespace));
         params.set('gslimit', String(input.limit));
         const url = `${target.actionUrl}?${params.toString()}`;
 
         const response = await lane.run(() => client.getJson(url, fetchOptions(childSignal, 'wikimedia-action')));
+        requireUpstreamOk(response.status, response.json, { source: target.source, backend: 'wikimedia-action' });
         const root = asRecord(response.json);
         const query = root === null ? null : asRecord(root['query']);
         const hits = query !== null && Array.isArray(query['geosearch']) ? query['geosearch'] : [];
@@ -305,6 +323,7 @@ export function createGroupGHandlers(
             details: { http_status: 404, backend: 'wikimedia-rest-v1', title: input.title },
           });
         }
+        requireUpstreamOk(response.status, null, { title: input.title, source: target.source, backend: 'wikimedia-rest-v1' });
 
         const revision = revisionFromEtag(response.headers['etag']);
         const timestamp = timestampFromLastModified(response.headers['last-modified']);
@@ -346,5 +365,3 @@ export function createGroupGHandlers(
     },
   };
 }
-
-export type GroupGHandlers = ReturnType<typeof createGroupGHandlers>;

@@ -6,7 +6,7 @@ import {
 import type { ToolResponse } from '../../src/types.js';
 
 let harness: Harness;
-beforeAll(() => { harness = createWikidataHarness(); harness.server.listen({ onUnhandledRequest: 'bypass' }); });
+beforeAll(() => { harness = createWikidataHarness(); harness.server.listen({ onUnhandledFrame: 'bypass' }); });
 afterEach(() => { harness.server.resetHandlers(); harness.reset(); });
 
 async function call(tool: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -18,7 +18,7 @@ function useEntity(payload: Record<string, unknown> = WIKIBASE_ENTITY): void {
   harness.server.use(http.get(`${WB_REST}/entities/items/*`, ({ request }) => {
     harness.calls.push({ url: request.url, endpoint: 'wikibase' });
     if (request.url.includes('/sitelinks')) {
-      return HttpResponse.json(payload['sitelinks'], {
+      return HttpResponse.json(payload['sitelinks'] as Record<string, unknown>, {
         headers: { ETag: '"2293994012"', 'Last-Modified': 'Fri, 20 Nov 2026 09:14:22 GMT' },
       });
     }

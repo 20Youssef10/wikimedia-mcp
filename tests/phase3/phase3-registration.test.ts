@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RawStdioClient as RawStdioClientType } from '../helpers/raw-stdio.js';
 import { z } from 'zod';
 import { loadConfig, DAY_ONE_CONFIG_KEYS } from '../../src/config.js';
-import { TOOL_NAMES } from '../../src/server/tools/registry.js';
+import { TOOL_NAMES, activeToolNames } from '../../src/server/tools/registry.js';
 import { TOOL_SCHEMAS, PHASE1_TOOL_NAMES } from '../../src/server/tools/schemas.js';
 import { GROUP_B_TOOL_NAMES } from '../../src/wikidata/schemas.js';
 import { GROUP_C_SCHEMAS } from '../../src/metrics/schemas.js';
@@ -34,12 +34,12 @@ describe('AC-60 — registration of exactly five Phase 3 tools (23 total after G
   it('advertises strict JSON Schemas with non-empty descriptions over stdio tools/list', async () => {
     const listed = await stdio.request('tools/list', {}, 9101);
     const tools = ((listed.body['result'] as Record<string, unknown> | undefined)?.['tools'] as Array<Record<string, unknown>> | undefined) ?? [];
-    expect(tools).toHaveLength(28);
+    expect(tools).toHaveLength(activeToolNames().length);
     const phase3 = tools.filter((tool) => PHASE3_NAMES.includes(String(tool['name'])));
     expect(phase3).toHaveLength(5);
     const allSchemas: Record<string, z.ZodType> = { ...GROUP_C_SCHEMAS, ...GROUP_F_SCHEMAS };
     for (const tool of phase3) {
-      const schema = z.toJSONSchema(allSchemas[String(tool['name'])], { io: 'input' }) as Record<string, unknown>;
+      const schema = z.toJSONSchema(allSchemas[String(tool['name'])]!, { io: 'input' }) as Record<string, unknown>;
       expect(schema['additionalProperties']).toBe(false);
       expect(typeof tool['description']).toBe('string');
       expect(String(tool['description']).length).toBeGreaterThan(20);
@@ -52,7 +52,7 @@ describe('AC-61 — annotations and no x-mcp-header', () => {
   it('all five tools are read-only, non-destructive, open-world and idempotent', async () => {
     const listed = await stdio.request('tools/list', {}, 9102);
     const tools = ((listed.body['result'] as Record<string, unknown> | undefined)?.['tools'] as Array<Record<string, unknown>> | undefined) ?? [];
-    expect(tools).toHaveLength(28);
+    expect(tools).toHaveLength(activeToolNames().length);
     for (const tool of tools.filter((item) => PHASE3_NAMES.includes(String(item['name'])))) {
       expect(tool['annotations']).toMatchObject({
         readOnlyHint: true, destructiveHint: false, openWorldHint: true, idempotentHint: true,
@@ -92,9 +92,9 @@ describe('AC-62 — config smoke, zero new keys, terminally invalid values', () 
     const harness = createPhase3Harness({ ATTRIBUTION_API_VERSION: 'v1' });
     harness.state.simulate = 'v1-404';
     installFixtures(harness);
-    harness.server.listen({ onUnhandledRequest: 'bypass' });
+    harness.server.listen({ onUnhandledFrame: 'bypass' });
     try {
-      const result = await harness.handlers['get_file_metadata']({ filename: 'File:Commons-logo.svg', project: 'commonswiki' });
+      const result = await harness.handlers['get_file_metadata']!({ filename: 'File:Commons-logo.svg', project: 'commonswiki' });
       expect(result.isError).toBeUndefined();
       expect(payload(result)['attribution_source']).toBe('action-extmetadata');
       expect(harness.state.betaCalls[0]).toContain('/attribution/v1/pages/');
@@ -109,7 +109,7 @@ describe('AC-63 / AC-89 — regression and result contract', () => {
   beforeAll(() => {
     harness.state.simulate = 'beta-404';
     installFixtures(harness);
-    harness.server.listen({ onUnhandledRequest: 'bypass' });
+    harness.server.listen({ onUnhandledFrame: 'bypass' });
   });
   afterAll(() => harness.close());
 
@@ -120,7 +120,7 @@ describe('AC-63 / AC-89 — regression and result contract', () => {
   });
 
   it('no Phase 3 tools/call result carries ttlMs or cacheScope', async () => {
-    const result = await harness.handlers['get_pageviews']({
+    const result = await harness.handlers['get_pageviews']!({
       article: 'Earth', start: '20261101', end: '20261103', project: 'en.wikipedia',
     });
     expect(payload(result)['ttlMs']).toBeUndefined();
@@ -128,9 +128,9 @@ describe('AC-63 / AC-89 — regression and result contract', () => {
   });
 
   it('every result has resultType complete and every error is actionable', async () => {
-    const ok = await harness.handlers['get_unique_devices']({ start: '20230101', end: '20230101' });
+    const ok = await harness.handlers['get_unique_devices']!({ start: '20230101', end: '20230101' });
     expect(payload(ok)['resultType']).toBe('complete');
-    const bad = await harness.handlers['get_pageviews']({ article: 'Earth', start: '20261101', end: '20261103', granularity: 'hourly' });
+    const bad = await harness.handlers['get_pageviews']!({ article: 'Earth', start: '20261101', end: '20261103', granularity: 'hourly' });
     expect(bad.isError).toBe(true);
     const error = payload(bad)['error'] as Record<string, unknown>;
     expect(typeof error['code']).toBe('string');

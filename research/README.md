@@ -43,6 +43,11 @@ Where a claim's precision was previously overstated or understated, the current 
 
 ## Revision history
 
+Test and QA counts in the entries below are point-in-time records for the date of each entry, not
+the current totals. The current figures are printed by `npm test` and `npm run gate:status`; the
+"independent QA" scripts some entries cite were never part of this repository and cannot be
+re-run from it.
+
 | Date | Change |
 |------|--------|
 | 2026-11-21 (initial) | MCP 2026-07-28 alignment; Enterprise quota correction; `format=php` removal; rate-limit guidance; repository cleanup; Commons/attribution/security/EventStreams notes. |
@@ -85,7 +90,7 @@ Where a claim's precision was previously overstated or understated, the current 
 | `16-write-tools-contract.md` | Frozen write tools + G1–G12 control plane, AC-130…AC-155 | Frozen v7.0.0 — shipping blocked until gates evidenced |
 | `18-enhancement-design.md` | APPROVED post-merge feature portfolio: five tranches, decision log, validation triggers, risks and success criteria | Approved design |
 | `19-enhancement-implementation-plan.md` | Ordered WP1–WP18 plan: baseline lock, dependencies, acceptance criteria, test strategy, risk register, DoD | All WPs complete |
-| `handoff/group-d-watch-report.json` | Monthly Group D demand-watch snapshot (STEADY at 2026-11-22: 1 registry entry, 19 downloads/month) | Tracked snapshot |
+| `handoff/group-d-watch-report.json` | Monthly Group D demand-watch snapshot (STEADY at 2026-12-31: 1 registry entry, 44 downloads/month of the dedicated package) | Tracked snapshot |
 | `test-corpus.json` | 101+ machine-readable test cases (A–G, all categories) | Validated JSON |
 
 ## How to use these documents

@@ -77,7 +77,7 @@ describe('H3 — nightly gate metric computation (fixture-backed, no live networ
 
   it('token bucket paces at 2 req/s with burst 3', () => {
     const now = 0;
-    const bucket = new TokenBucket(2, 3, () => now);
+    const bucket = new TokenBucket(2, 3, { now: () => now, sleep: async () => {} });
     expect(bucket.waitMs()).toBe(0);
     expect(bucket.waitMs()).toBe(0);
     expect(bucket.waitMs()).toBe(0);

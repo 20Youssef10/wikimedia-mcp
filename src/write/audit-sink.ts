@@ -102,8 +102,13 @@ export function createAnchorSink(kind: AnchorSinkKind, options: AnchorSinkOption
   }
 }
 
-/** Map an existing config value to a sink kind; no new config key is introduced. */
-export function sinkKindFromConfig(auditSink: string): AnchorSinkKind {
+/**
+ * Map a configured value to a sink kind. Unknown values are rejected (`null`)
+ * so a typo can never silently disable external anchoring. The legacy
+ * `memory:<label>` form maps to the in-process no-op sink.
+ */
+export function sinkKindFromConfig(auditSink: string): AnchorSinkKind | null {
   const known = (ANCHOR_SINK_KINDS as readonly string[]);
-  return known.includes(auditSink) ? (auditSink as AnchorSinkKind) : 'local-noop';
+  if (known.includes(auditSink)) return auditSink as AnchorSinkKind;
+  return /^memory:[A-Za-z0-9._-]+$/.test(auditSink) ? 'local-noop' : null;
 }

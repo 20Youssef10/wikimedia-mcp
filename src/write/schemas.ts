@@ -1,6 +1,6 @@
 import type { StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { WRITE_DESCRIPTIONS, WRITE_TOOL_NAMES, type WriteToolName } from './constants.js';
+import type { WriteToolName } from './constants.js';
 
 const project = z.string().min(2).max(24).describe('Required project or alias, resolved to an allowlisted host.');
 const lang = z.string().min(2).max(12).default('en').describe('Wikimedia language code.');
@@ -64,14 +64,6 @@ export const uploadFileSchema = z.object({
   dry_run: dryRun,
 }).strict();
 
-export const WRITE_SCHEMAS = {
-  edit_page: editPageSchema,
-  protect_page: protectPageSchema,
-  move_page: movePageSchema,
-  delete_page: deletePageSchema,
-  upload_file: uploadFileSchema,
-} as const satisfies Record<WriteToolName, z.ZodType>;
-
 /** Add `uniqueItems:true` to array fields Zod validates via refine (v4 omits it). */
 function advertise<T extends z.ZodType>(schema: T, arrayFields: readonly string[]): StandardSchemaWithJSON {
   const standard = schema['~standard'];
@@ -114,9 +106,3 @@ export type WriteInputs = {
   delete_page: z.infer<typeof deletePageSchema>;
   upload_file: z.infer<typeof uploadFileSchema>;
 };
-
-export function writeToolDescription(name: WriteToolName): string {
-  return WRITE_DESCRIPTIONS[name];
-}
-
-export { WRITE_TOOL_NAMES };

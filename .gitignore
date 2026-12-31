@@ -1,12 +1,13 @@
-# Nightly live-gate evidence (regenerated on every run)
+# Generated evidence: nightly live-gate output, gate-status.json and the
+# politeness snapshots (all regenerated on every run)
 reports/
-# WP19 child→parent politeness snapshots (regenerated each run; covered by reports/)
-reports/nightly-telemetry.json
 node_modules/
 dist/
 *.log
+# Local configuration — never commit real values; .env.example is the template
 .env
-.env.local
+.env.*
+!.env.example
 *.tsbuildinfo
 .vitest/
 coverage/

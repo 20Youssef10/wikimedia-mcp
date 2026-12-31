@@ -3,7 +3,7 @@ import { SERVER_INFO_META_KEY } from './meta.js';
 import { serverInfo } from './result.js';
 
 /** Caller-supplied host parameters are never accepted (report 08 SR-3 / T-01). */
-export const FORBIDDEN_HOST_KEYS = ['host', 'api_url', 'endpoint', 'base_url'] as const;
+export const FORBIDDEN_HOST_KEYS = ['host', 'api_url', 'endpoint', 'base_url', 'url'] as const;
 
 export function findForbiddenHostKey(args: unknown): string | undefined {
   if (typeof args !== 'object' || args === null || Array.isArray(args)) return undefined;

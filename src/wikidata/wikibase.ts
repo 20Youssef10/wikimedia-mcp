@@ -1,6 +1,10 @@
 import type { WikimediaClient } from '../upstream/client.js';
+import { BoundedCache } from '../upstream/bounded-cache.js';
 import { WIKIBASE_REST_BASE } from './constants.js';
 import { revisionFromETag, timestampFromHeader } from './provenance.js';
+
+/** M-22: the per-client entity caches are bounded; least-recently-used entries are evicted. */
+export const WIKIBASE_CACHE_MAX_ENTRIES = 1_000;
 
 export type WikibaseResponse = {
   status: number;
@@ -16,8 +20,8 @@ export type WikibaseResponse = {
  * stays in the tool handlers (§3.1).
  */
 export class WikibaseClient {
-  private readonly etags = new Map<string, string>();
-  private readonly bodies = new Map<string, unknown>();
+  private readonly etags = new BoundedCache<string, string>({ maxEntries: WIKIBASE_CACHE_MAX_ENTRIES });
+  private readonly bodies = new BoundedCache<string, { json: unknown; timestamp: string | null }>({ maxEntries: WIKIBASE_CACHE_MAX_ENTRIES });
 
   constructor(private readonly client: WikimediaClient) {}
 
@@ -34,18 +38,23 @@ export class WikibaseClient {
       headers,
     });
     const etag = response.headers['etag'] ?? response.headers['ETag'];
-    if (response.status === 304 && cacheKey !== undefined && this.bodies.has(cacheKey)) {
+    const stored = cacheKey === undefined ? undefined : this.bodies.get(cacheKey);
+    if (response.status === 304 && cacheKey !== undefined && stored !== undefined) {
       return {
         status: 304,
-        json: this.bodies.get(cacheKey),
+        json: stored.json,
         revision: revisionFromETag(knownEtag),
-        timestamp: timestampFromHeader(response.headers['last-modified'] ?? response.headers['Last-Modified']),
+        // A 304 may omit Last-Modified; keep the timestamp learned from the 200.
+        timestamp: timestampFromHeader(response.headers['last-modified'] ?? response.headers['Last-Modified']) ?? stored.timestamp,
         fromCache: true,
       };
     }
     if (response.status >= 200 && response.status < 300 && cacheKey !== undefined) {
       if (etag !== undefined) this.etags.set(cacheKey, etag);
-      this.bodies.set(cacheKey, response.json);
+      this.bodies.set(cacheKey, {
+        json: response.json,
+        timestamp: timestampFromHeader(response.headers['last-modified'] ?? response.headers['Last-Modified']),
+      });
     }
     return {
       status: response.status,
@@ -54,10 +63,5 @@ export class WikibaseClient {
       timestamp: timestampFromHeader(response.headers['last-modified'] ?? response.headers['Last-Modified']),
       fromCache: false,
     };
-  }
-
-  resetCache(): void {
-    this.etags.clear();
-    this.bodies.clear();
   }
 }

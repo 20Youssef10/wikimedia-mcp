@@ -59,12 +59,15 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement through the
-private reporting channel described in [SECURITY.md](./SECURITY.md) (GitHub
-private vulnerability reporting / a security advisory for this repository).
-Where privacy is not required, a public GitHub Issue referencing this Code of
-Conduct may also be used. Do not invent or publish a personal email address for
-this purpose.
+reported to the maintainers responsible for enforcement, privately. Security
+reports have their own channel in [SECURITY.md](./SECURITY.md); please do not
+use it for conduct reports. To reach the maintainers privately, contact the
+repository owner through a contact method published on their GitHub profile
+(<https://github.com/20Youssef10>); if none is published, open a GitHub Issue
+containing only the words "conduct report" and nothing about the incident, and a
+maintainer will reply with a private channel. Where privacy is not required, a
+public GitHub Issue referencing this Code of Conduct may also be used. Do not
+invent or publish a personal email address for this purpose.
 
 All complaints will be reviewed and investigated promptly and fairly.
 

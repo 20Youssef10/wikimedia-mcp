@@ -2,13 +2,15 @@ import type { Config } from '../config.js';
 import type { License, ToolErrorCode } from '../types.js';
 import { asRecord, type WikimediaClient } from '../upstream/client.js';
 import { UpstreamError } from '../upstream/retry.js';
-import { createPacedLane, REAL_CLOCK, type PacingClock } from '../upstream/pacing.js';
+import { REAL_CLOCK, sharedPacedLane, type PacingClock } from '../upstream/pacing.js';
+import { isAllowedWikiUrl } from '../resolver.js';
 import { resolveTarget, ResolverError } from '../resolver.js';
 import {
   attributionPlan, fetchSignals, AttributionRedirectError,
   type AttributionPlan,
 } from '../upstream/attribution.js';
 import { canonicalLicenseUrl, stripExtmetadata } from './license.js';
+import { isCancellation, requireUpstreamOk } from '../protocol/errors.js';
 
 /** Terminal, actionable media error. Never carries a raw upstream body. */
 export class MediaToolError extends Error {
@@ -192,8 +194,9 @@ export async function resolveFile(
 
   const plan: AttributionPlan = attributionPlan(config);
   const clock = options.clock ?? REAL_CLOCK;
-  const betaLane = createPacedLane(Math.min(2, config.concurrencyLimit), 1, 2, clock);
-  const imageLane = createPacedLane(config.concurrencyLimit, 2, 3, clock);
+  // M-18: lanes are shared per client so the rate limit persists across calls.
+  const betaLane = sharedPacedLane(client, 'attribution-beta', Math.min(2, config.concurrencyLimit), 1, 2, clock);
+  const imageLane = sharedPacedLane(client, 'action-imageinfo', config.concurrencyLimit, 2, 3, clock);
   const encodedTitle = encodeURIComponent(filename);
   const warnings: string[] = [];
   const source = mediaSource(projectInput);
@@ -201,18 +204,24 @@ export async function resolveFile(
   // Build the query manually: the title is ALREADY percent-encoded (%3A/%20,
   // never '+'), and URLSearchParams would double-encode the '%' to '%25',
   // making MediaWiki see a literal 'File%3A...' title and return no imageinfo.
-  const imageUrl = `${target.actionUrl}?action=query&format=json&prop=imageinfo`
+  // M-23: the current revision id is requested in the same call (`prop=revisions`).
+  const imageUrl = `${target.actionUrl}?action=query&format=json&prop=imageinfo%7Crevisions`
     + `&titles=${encodedTitle}`
     + `&iiprop=${encodeURIComponent('url|size|mime|extmetadata|user|timestamp')}`
-    + `&iiurlwidth=${thumbWidth}`;
+    + `&iiurlwidth=${thumbWidth}&rvprop=ids&rvlimit=1`;
   const imageKey = `media:imageinfo:${target.host}:${encodedTitle}:${thumbWidth}`;
 
   let imageJson: unknown;
   try {
-    imageJson = await client.cached(imageKey, () => imageLane.run(() => client.getJson(imageUrl, {
-      ...(signal === undefined ? {} : { signal }),
-      backend: 'action-imageinfo',
-    })), config.metadataCacheTtlMs).then((response) => response.json);
+    imageJson = await client.cached(imageKey, async () => {
+      const response = await imageLane.run(() => client.getJson(imageUrl, {
+        ...(signal === undefined ? {} : { signal }),
+        backend: 'action-imageinfo',
+      }));
+      // H-4: a rejected imageinfo request is an error and is never cached.
+      requireUpstreamOk(response.status, response.json, { backend: 'action-imageinfo', title: filename });
+      return response.json;
+    }, config.metadataCacheTtlMs);
   } catch (error) {
     throw mapMediaFetchError(error, 'action-imageinfo', config, 'imageinfo');
   }
@@ -251,6 +260,8 @@ export async function resolveFile(
         },
         signal,
       )), config.metadataCacheTtlMs);
+      // Any answer other than 200 with an `essential` object — including the
+      // live v1 path's 404 `rest-no-match` — is a miss and runs the fallback chain.
       if (signals.status === 200 && signals.essential !== null) {
         betaEssential = signals.essential;
         betaMissed = false;
@@ -307,7 +318,8 @@ export async function resolveFile(
   const betaTitle = typeof betaLicense?.['title'] === 'string' ? betaLicense['title'] : null;
   const betaUrl = typeof betaLicense?.['url'] === 'string' ? betaLicense['url'] : null;
   const essentialCredit = typeof betaEssential?.['credit'] === 'string' ? betaEssential['credit'] : null;
-  if (typeof betaEssential?.['link'] === 'string' && betaEssential['link'].length > 0) {
+  if (typeof betaEssential?.['link'] === 'string' && betaEssential['link'].length > 0
+    && isAllowedWikiUrl(betaEssential['link'], target)) {
     betaLink = betaEssential['link'];
   }
   const wiki: WikiBlock | null = sourceWiki === null ? null : {
@@ -355,10 +367,13 @@ export async function resolveFile(
   const credit = essentialCredit ?? extMeta.credit;
   const restrictions = extMeta.restrictions ?? '';
   const license: MediaLicense = { title: title || short || 'Licence not stated', short: short || title || 'Licence not stated', url, source: licenseSource };
-  const link = betaLink ?? `https://${target.host}/w/index.php?title=${encodedTitle}&wprov=afsw1`;
+  // M-25: a beta link is only surfaced when it stays on an allowlisted wiki host.
+  const fallbackLink = `https://${target.host}/w/index.php?title=${encodedTitle}&wprov=afsw1`;
+  const link = betaLink !== null && isAllowedWikiUrl(betaLink, target) ? betaLink : fallbackLink;
   const authorLabel = author ?? (wiki?.site_name ?? source);
   const attributionText = `${filename} — ${authorLabel}, ${license.short}`;
-  const required = extMeta.required ?? (betaEssential !== null ? false : true);
+  // Fail closed on attribution: when no source states the requirement, it is required.
+  const required = extMeta.required ?? true;
 
   const brandMarks: BrandMark[] = [];
   if (includeBrandMarks && Array.isArray(betaEssential?.['default_brand_marks'])) {
@@ -373,23 +388,23 @@ export async function resolveFile(
     }
   }
 
-  // MediaWiki puts `pageid` on the page object (a sibling of `imageinfo`);
-  // accept the inner form too for upstream variants. Never fabricate one.
-  const revision = typeof page?.['pageid'] === 'number'
-    ? page['pageid']
-    : (typeof info?.['pageid'] === 'number' ? info['pageid'] : null);
+  // M-23: the revision is the current revision id (`prop=revisions` is requested
+  // alongside imageinfo); `pageid` is a page identifier and is never reported
+  // as a revision.
+  const revisionRecord = asRecord(Array.isArray(page?.['revisions']) ? (page?.['revisions'] as unknown[])[0] : undefined);
+  const revision = typeof revisionRecord?.['revid'] === 'number' ? revisionRecord['revid'] : null;
   const timestamp = typeof info?.['timestamp'] === 'string' ? info['timestamp'] : null;
 
   return {
     filename,
     title: typeof betaEssential?.['title'] === 'string' ? betaEssential['title'] : filename,
-    url: typeof info?.['url'] === 'string' ? info['url'] : '',
-    thumb_url: typeof info?.['thumburl'] === 'string' ? info['thumburl'] : null,
+    url: isAllowedWikiUrl(info?.['url'], target) ? info['url'] : '',
+    thumb_url: isAllowedWikiUrl(info?.['thumburl'], target) ? info['thumburl'] : null,
     mime: typeof info?.['mime'] === 'string' ? info['mime'] : '',
     width: typeof info?.['width'] === 'number' ? info['width'] : null,
     height: typeof info?.['height'] === 'number' ? info['height'] : null,
     size: typeof info?.['size'] === 'number' ? info['size'] : null,
-    description_url: typeof info?.['descriptionurl'] === 'string' ? info['descriptionurl'] : link,
+    description_url: isAllowedWikiUrl(info?.['descriptionurl'], target) ? info['descriptionurl'] : link,
     author,
     credit,
     brand_marks: brandMarks,
@@ -412,6 +427,14 @@ export async function resolveFile(
 }
 
 function mapMediaFetchError(error: unknown, backend: string, config: Config, phase: string): MediaToolError {
+  if (error !== null && typeof error === 'object' && 'toolError' in error) {
+    const failure = (error as { toolError: import('../types.js').ToolError }).toolError;
+    return new MediaToolError(failure.code, failure.message, {
+      retryable: failure.retryable, retryAfterSeconds: failure.retry_after_seconds,
+      ...(failure.hint === null ? {} : { hint: failure.hint }),
+      details: { ...failure.details, phase },
+    });
+  }
   if (error instanceof UpstreamError) {
     if (error.status === 429) {
       return new MediaToolError('rate_limited', 'Upstream rate limit reached after bounded retries.', {
@@ -432,7 +455,7 @@ function mapMediaFetchError(error: unknown, backend: string, config: Config, pha
       details: { backend, http_status: error.status, phase },
     });
   }
-  if (error instanceof Error && error.name === 'AbortError') {
+  if (isCancellation(error)) {
     return new MediaToolError('timeout', 'The upstream request was cancelled or timed out. Retry the call.', {
       retryable: true, details: { backend, phase },
     });

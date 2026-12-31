@@ -39,16 +39,27 @@ export const upstreamHandlers = [
       : `<p>HTML content for ${title}.</p>`;
     return new HttpResponse(body, { status: 200, headers: { 'Content-Type': 'text/html' } });
   }),
+  // Shapes recorded from the live REST API (H-2): `feed/featured` carries
+  // tfa / mostread{articles} / image / news{links} / onthisday / dyk, and
+  // `feed/onthisday` entries are `{ text, year, pages[] }`.
   http.get('*/api/rest_v1/feed/featured/*', () => HttpResponse.json({
-    mostread: [{ title: 'Featured One', description: 'A featured article' }],
-    featured: [{ title: 'Featured Two', extract: 'Another featured article' }],
+    tfa: { title: 'Featured Article', extract: 'Today\'s featured article extract', content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Featured_Article' } } },
+    mostread: {
+      date: '2026-11-20Z',
+      articles: [{ title: 'Most Read One', extract: 'popular', views: 10, content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Most_Read_One' } } }],
+    },
+    image: { title: 'File:Picture.jpg', description: 'Picture of the day', file_page: 'https://commons.wikimedia.org/wiki/File:Picture.jpg' },
+    news: [{ links: [{ title: 'News One', extract: 'news extract', content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/News_One' } } }] }],
+    onthisday: [{ text: 'An event', year: 1999, pages: [{ title: 'Event One', extract: 'x', content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Event_One' } } }] }],
+    dyk: [{ html: '<b>Did you know</b>', text: 'Did you know that…' }],
   })),
   http.get('*/api/rest_v1/feed/onthisday/*', () => HttpResponse.json({
     events: [
-      { title: 'Event One', description: 'An event' },
-      { title: 'Event Two', extract: 'Another event' },
+      { text: 'An event', year: 1999, pages: [{ title: 'Event One', extract: 'x', content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Event_One' } } }] },
+      { text: 'Another event', year: 2001, pages: [{ title: 'Event Two', extract: 'y', content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Event_Two' } } }] },
     ],
   })),
+  http.get('*/api/rest_v1/page/related/*', () => new HttpResponse('<html>Wikimedia Error</html>', { status: 403, headers: { 'Content-Type': 'text/html' } })),
   http.get('*/w/api.php', ({ request }) => {
     const url = new URL(request.url);
     const action = url.searchParams.get('action');

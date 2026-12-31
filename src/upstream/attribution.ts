@@ -6,8 +6,9 @@ import { UpstreamError, parseRetryAfter, withRetry, type RetryConfig } from './r
 /**
  * Phase 3 §3.7 — complete the day-1 Attribution API stub. The beta API is the
  * primary signal source; `v1` must NOT be assumed (live v1 path returns 404
- * rest-no-match). The three knobs are the existing frozen config keys: no new
- * key is introduced.
+ * rest-no-match). Any answer other than 200 with an `essential` object is a
+ * miss that triggers the documented fallback chain (see `attribution/resolve.ts`).
+ * The three knobs are the existing frozen config keys: no new key is introduced.
  */
 export type AttributionPlan = {
   apiVersion: string;
@@ -24,11 +25,6 @@ export function attributionPlan(config: Config): AttributionPlan {
     signalUrl: (host: string, encodedTitle: string) =>
       `https://${host}/w/rest.php/attribution/${config.attribution.apiVersion}/pages/${encodedTitle}/signals`,
   };
-}
-
-/** 404 `rest-no-match` triggers the documented fallback chain. */
-export function isBetaMiss(status: number, body: string): boolean {
-  return status === 404 && body.includes('rest-no-match');
 }
 
 /** A cross-origin redirect is an SSRF violation (SR-3), never followed. */

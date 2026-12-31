@@ -1,6 +1,7 @@
 import type {
   Attribution, License, Provenance, ProvenanceBlock, ResolveResult, ToolPayload,
 } from '../types.js';
+import { stripExtmetadata } from './license.js';
 
 export const DEFAULT_LICENSE: License = {
   title: 'Creative Commons Attribution-ShareAlike 4.0 International',
@@ -10,18 +11,9 @@ export const DEFAULT_LICENSE: License = {
 
 const DISCLAIMER = 'You remain responsible for licence compliance.';
 
-/** Strip HTML tags and decode common entities from Action API extmetadata values. */
+/** Strip HTML tags and decode entities; delegates to the single shared stripper (AC-87). */
 export function stripHtml(input: string): string {
-  return input
-    .replace(/<[^>]*>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#(\d+);/g, (_match, code: string) => String.fromCodePoint(Number(code)))
-    .replace(/\s+/g, ' ')
-    .trim();
+  return stripExtmetadata(input);
 }
 
 /** Escape content that will be rendered downstream (TC-A-012 injection defence). */

@@ -5,7 +5,7 @@ import type { ToolResponse } from '../../src/types.js';
 
 let harness: Harness;
 
-beforeAll(() => { harness = createWikidataHarness(); harness.server.listen({ onUnhandledRequest: 'bypass' }); });
+beforeAll(() => { harness = createWikidataHarness(); harness.server.listen({ onUnhandledFrame: 'bypass' }); });
 afterEach(() => { harness.server.resetHandlers(); harness.reset(); });
 
 async function runSparql(args: Record<string, unknown>): Promise<{ result: ToolResponse; payload: Record<string, unknown> }> {
@@ -168,7 +168,7 @@ describe('AC-53 / AC-54 / AC-55 — parsing, normalisation and caps', () => {
     // Only one MSW server may intercept global fetch at a time.
     harness.server.close();
     const v2Harness = createWikidataHarness({ WIKIDATA_SPARQL_ACCEPT: 'application/sparql-results+json;charset=utf-8' });
-    v2Harness.server.listen({ onUnhandledRequest: 'bypass' });
+    v2Harness.server.listen({ onUnhandledFrame: 'bypass' });
     v2Harness.server.use(http.get(`${WDQS}*`, ({ request }) => {
       expect(request.headers.get('accept')).toContain('sparql-results+json');
       return HttpResponse.json(sparqlJson(['item'], [qidBinding('Q42')]));
@@ -179,7 +179,7 @@ describe('AC-53 / AC-54 / AC-55 — parsing, normalisation and caps', () => {
         .toEqual(((v2Result.structuredContent as Record<string, unknown>)['results'] as Record<string, unknown>)['bindings']);
     } finally {
       v2Harness.close();
-      harness.server.listen({ onUnhandledRequest: 'bypass' });
+      harness.server.listen({ onUnhandledFrame: 'bypass' });
     }
   });
 });

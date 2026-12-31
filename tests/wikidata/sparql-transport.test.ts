@@ -10,7 +10,7 @@ import {
 import type { ToolResponse } from '../../src/types.js';
 
 let harness: Harness;
-beforeAll(() => { harness = createWikidataHarness(); harness.server.listen({ onUnhandledRequest: 'bypass' }); });
+beforeAll(() => { harness = createWikidataHarness(); harness.server.listen({ onUnhandledFrame: 'bypass' }); });
 afterEach(() => { harness.server.resetHandlers(); harness.reset(); });
 
 const QUERY = 'SELECT ?item WHERE { ?item ?p ?o } LIMIT 5';
@@ -51,7 +51,7 @@ describe('AC-37 — endpoint chain and fallback order', () => {
   it('PREFER_V2=true sends the first request to the v2 endpoint', async () => {
     harness.server.close();
     const h = createWikidataHarness({ WIKIDATA_SPARQL_PREFER_V2: 'true' });
-    h.server.listen({ onUnhandledRequest: 'bypass' });
+    h.server.listen({ onUnhandledFrame: 'bypass' });
     expect(sparqlEndpointPlan(h.config).endpoints[0]).toBe(WDQS_V2);
     h.server.use(http.get(`${WDQS_V2}*`, ({ request }) => {
       h.calls.push({ url: request.url, endpoint: 'v2' });
@@ -63,14 +63,17 @@ describe('AC-37 — endpoint chain and fallback order', () => {
       expect(h.calls).toHaveLength(1);
     } finally {
       h.close();
-      harness.server.listen({ onUnhandledRequest: 'bypass' });
+      harness.server.listen({ onUnhandledFrame: 'bypass' });
     }
   });
 });
 
 describe('AC-38 — switch endpoint on 401/403/404/other-5xx', () => {
   it('switches and never leaks the raw 403 body or credentials in the final error', async () => {
-    expect(shouldSwitchEndpoint(403, 'Unauthorized User-Agent')).toBe(true);
+    expect(shouldSwitchEndpoint(403)).toBe(true);
+    expect(shouldSwitchEndpoint(401)).toBe(true);
+    expect(shouldSwitchEndpoint(404)).toBe(true);
+    expect(shouldSwitchEndpoint(502)).toBe(true);
     for (const endpoint of [WDQS, WDQS_V2, 'https://query-main.wikidata.org/sparql']) {
       harness.server.use(http.get(`${endpoint}*`, ({ request }) => {
         harness.calls.push({ url: request.url, endpoint });

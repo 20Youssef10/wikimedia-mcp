@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { TOOL_NAMES, activeToolNames } from '../../src/server/tools/registry.js';
 import { WRITE_ANNOTATIONS, WRITE_SCOPES as CAPABILITY_SCOPES, WRITE_TOOL_NAMES } from '../../src/write/constants.js';
-import { loadWriteConfig } from '../../src/write/config.js';
+import { hasGenuineSignedRecord, loadWriteConfig, WRITES_SIGNOFF_PATH } from '../../src/write/config.js';
+import { sinkKindFromConfig } from '../../src/write/audit-sink.js';
+import { issueApprovalToken } from '../../src/write/approvers.js';
+import { approvalTokensFor, stateHashOf } from './harness.js';
 import { loadConfig } from '../../src/config.js';
-import { AuditStore, canonical } from '../../src/write/audit.js';
+import { AuditStore, canonical, MANDATED_AUDIT_FIELDS } from '../../src/write/audit.js';
 import { Capabilities, JtiLedger, RequestStates } from '../../src/write/tokens.js';
 import { writeHarness, makeJwt, testWriteConfig } from './harness.js';
 import type { ToolResponse } from '../../src/types.js';
@@ -42,29 +45,50 @@ describe('AC-131 / G2+G10 — fail-closed write configuration', () => {
     MCP_MRTR_SECRET: 'm'.repeat(40), MCP_CAPABILITY_SECRET: 'c'.repeat(40),
     MCP_WRITE_ALLOWED_PROJECTS: 'testwiki', MCP_WRITE_AUDIT_SINK: 'memory:test',
     MCP_WRITE_AUDIT_HMAC_SECRET: 'a'.repeat(40), MCP_WRITE_APPROVER_IDS: 'a,b',
+    MCP_WRITE_APPROVER_SECRETS: 'a=a-secret-0123456789,b=b-secret-0123456789',
     MCP_UPLOAD_TOU_SIGNED_BY: 'Some Person (Role, 2026-11-21)',
     MCP_REQUIRE_ORIGIN: 'true', MCP_REQUIRE_CSRF: 'true',
     MCP_ALLOWED_ORIGINS: 'https://console.example', MCP_ALLOWED_HOSTS: '127.0.0.1',
     MCP_CSRF_SECRET: 's'.repeat(24),
   };
   const present = () => true;
+  const signed = { signoffPresent: present, genuineSignedRecord: present, genuineUploadSignoff: present };
 
   it('boots with a complete signed, test-only configuration', () => {
-    expect(loadWriteConfig(baseEnv, { signoffPresent: present })?.enabled).toBe(true);
+    expect(loadWriteConfig(baseEnv, signed)?.enabled).toBe(true);
+  });
+
+  it('H-7: refuses an unsigned gate record even when the file exists and MCP_WRITE_GATES_SIGNED=true', () => {
+    // The genuine-signature default is strict; the repository's own signoff.md is explicitly unsigned.
+    expect(() => loadWriteConfig(baseEnv, { signoffPresent: present })).toThrow(/signed gate record/);
+    expect(hasGenuineSignedRecord(WRITES_SIGNOFF_PATH)).toBe(false);
+  });
+
+  it('M-9: rejects an unknown audit sink and M-14: an upload sign-off without a matching signature', () => {
+    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_AUDIT_SINK: 'typo' }, signed)).toThrow(/MCP_WRITE_AUDIT_SINK/);
+    expect(() => loadWriteConfig(baseEnv, { ...signed, genuineUploadSignoff: () => false })).toThrow(/ToU/);
+    expect(sinkKindFromConfig('typo')).toBeNull();
+    expect(sinkKindFromConfig('memory:test')).toBe('local-noop');
+  });
+
+  it('M-5: requires a secret for every configured approver', () => {
+    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_APPROVER_IDS: 'a,b,c' }, signed)).toThrow(/approver 'c'/);
+    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_APPROVER_SECRETS: 'a=short,b=b-secret-0123456789' }, signed)).toThrow(/at least 16/);
+    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_APPROVER_SECRETS: undefined }, signed)).toThrow(/MCP_WRITE_APPROVER_SECRETS/);
   });
   it('fails on missing keys, unsigned gates, released kill switch, wildcard scopes and weak secrets', () => {
     const absent = { ...baseEnv };
     delete absent.MCP_WRITE_AUDIT_SINK;
-    expect(() => loadWriteConfig(absent, { signoffPresent: present })).toThrow();
-    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_GATES_SIGNED: 'false', MCP_WRITE_KILL_SWITCH: 'engaged' }, { signoffPresent: present })).toThrow();
-    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_GATES_SIGNED: 'false' }, { signoffPresent: present })).toThrow();
-    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_OAUTH_SCOPES: 'edit,*' }, { signoffPresent: present })).toThrow();
-    expect(() => loadWriteConfig({ ...baseEnv, MCP_MRTR_SECRET: 'short' }, { signoffPresent: present })).toThrow();
-    expect(() => loadWriteConfig({ ...baseEnv, MCP_REQUIRE_ORIGIN: 'false' }, { signoffPresent: present })).toThrow();
-    expect(() => loadWriteConfig({ ...baseEnv, MCP_REQUIRE_CSRF: 'false' }, { signoffPresent: present })).toThrow();
-    expect(() => loadWriteConfig(baseEnv, { signoffPresent: () => false })).toThrow();
-    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_AUDIT_RETENTION_DAYS: '100' }, { signoffPresent: present })).toThrow();
-    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_ALLOWED_PROJECTS: 'enwiki' }, { signoffPresent: present })).toThrow();
+    expect(() => loadWriteConfig(absent, signed)).toThrow();
+    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_GATES_SIGNED: 'false', MCP_WRITE_KILL_SWITCH: 'engaged' }, signed)).toThrow();
+    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_GATES_SIGNED: 'false' }, signed)).toThrow();
+    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_OAUTH_SCOPES: 'edit,*' }, signed)).toThrow();
+    expect(() => loadWriteConfig({ ...baseEnv, MCP_MRTR_SECRET: 'short' }, signed)).toThrow();
+    expect(() => loadWriteConfig({ ...baseEnv, MCP_REQUIRE_ORIGIN: 'false' }, signed)).toThrow();
+    expect(() => loadWriteConfig({ ...baseEnv, MCP_REQUIRE_CSRF: 'false' }, signed)).toThrow();
+    expect(() => loadWriteConfig(baseEnv, { ...signed, signoffPresent: () => false })).toThrow();
+    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_AUDIT_RETENTION_DAYS: '100' }, signed)).toThrow();
+    expect(() => loadWriteConfig({ ...baseEnv, MCP_WRITE_ALLOWED_PROJECTS: 'enwiki' }, signed)).toThrow();
   });
 });
 
@@ -88,7 +112,10 @@ describe('AC-133 / G2 — RFC 9207 issuer binding and CIMD pinning', () => {
     ] as const;
     for (const [fetchOpts, jwtOpts] of cases) {
       const h = writeHarness({}, fetchOpts);
-      const result = await h.invoke('edit_page', EDIT_ARGS, { token: makeJwt({ ...jwtOpts }), tokenEndpointIss: fetchOpts.tokenEndpointIss });
+      const result = await h.invoke('edit_page', EDIT_ARGS, {
+        token: makeJwt({ ...jwtOpts }),
+        ...('tokenEndpointIss' in fetchOpts ? { tokenEndpointIss: fetchOpts.tokenEndpointIss } : {}),
+      });
       expect(['invalid_issuer', 'authentication_required']).toContain(code(result));
       expect(h.transport.mutations).toHaveLength(0);
     }
@@ -281,13 +308,43 @@ describe('AC-143 / G6 — audit fields on every attempt', () => {
     expect((preview.structuredContent as Record<string, unknown>)['audit_event_id']).toBe(event.event_id);
     expect(h.audit.verify()).toBeNull();
   });
+
+  it('refuses to append an event that lacks a mandated field', () => {
+    const config = testWriteConfig();
+    const store = new AuditStore(config);
+    const complete: Parameters<typeof store.append>[0] = {
+      event_id: 'e1', timestamp: '2026-11-21T17:20:00Z',
+      actor: { issuer: config.issuer, sub_hash: 'x', tenant: 't', client_id_hash: 'y' },
+      tool: 'edit_page', action: 'edit', target: { source: 'wikipedia:en', namespace: 0, title: 'Sandbox' },
+      base_revision: null, new_revision: null, diff_hash: null, content_hash: null,
+      confirmation_id: null, capability_id: null, approvals: [], outcome: 'previewed',
+      error_code: null, correlation_id: 'r', token_id: 'none', origin: 'stdio',
+    };
+    expect(() => store.append(complete)).not.toThrow();
+    for (const field of MANDATED_AUDIT_FIELDS) {
+      // event_id, timestamp, prev_hash and record_hash are generated by the store.
+      if (['event_id', 'timestamp', 'prev_hash', 'record_hash'].includes(field)) continue;
+      const partial = { ...complete } as Record<string, unknown>;
+      delete partial[field];
+      // `outcome` and `approvals` are validated/copied before the field check;
+      // either way the event is refused rather than persisted incomplete.
+      expect(() => store.append(partial as unknown as Parameters<typeof store.append>[0])).toThrow();
+    }
+    for (const field of ['actor', 'target', 'diff_hash', 'content_hash', 'correlation_id', 'token_id']) {
+      const partial = { ...complete } as Record<string, unknown>;
+      delete partial[field];
+      expect(() => store.append(partial as unknown as Parameters<typeof store.append>[0]))
+        .toThrow(`missing mandated field '${field}'`);
+    }
+    expect(store.all).toHaveLength(1);
+  });
 });
 
 describe('AC-144 / G6 — tamper evidence and retention', () => {
   it('detects edit, deletion and reordering; retention >= 365 and a daily anchor', () => {
     const config = testWriteConfig();
     const anchored: unknown[] = [];
-    const store = new AuditStore(config, () => Date.parse('2026-11-21T17:20:00Z'), (a) => anchored.push(a));
+    const store = new AuditStore(config, () => Date.parse('2026-11-21T17:20:00Z'), { kind: 'local-noop', write: (envelope) => anchored.push(envelope.anchor) });
     const base = {
       actor: { issuer: config.issuer, sub_hash: 'x', tenant: 't', client_id_hash: 'y' },
       tool: 'edit_page', action: 'edit', target: { source: 'wikipedia:en', namespace: 0, title: 'Sandbox' },
@@ -329,8 +386,20 @@ describe('AC-145 / G11 — two distinct approvers', () => {
       ['protect_page', { project: 'testwiki', title: 'Sandbox', protections: [{ type: 'edit', level: 'sysop', expiry: 'infinite' }], reason: 'test' }],
     ] as const) {
       const h = writeHarness({}, {});
-      const result = await h.invoke(tool, args, { approvals: ['approver-a'] });
-      expect(code(result)).toBe('approval_required');
+      // Approvals are verified against the preview state in round 2.
+      const preview = await h.invoke(tool, args);
+      const requestState = (preview.structuredContent as { requestState: string }).requestState;
+      const single = await h.invoke(tool, args, {
+        requestState, inputResponses: [{ id: 'confirm_write', value: true }], approvals: approvalTokensFor(requestState, h.config, ['approver-a']),
+      });
+      expect(code(single)).toBe('approval_required');
+      const again = await h.invoke(tool, args);
+      const freshState = (again.structuredContent as { requestState: string }).requestState;
+      const selfApproved = await h.invoke(tool, args, {
+        requestState: freshState, inputResponses: [{ id: 'confirm_write', value: true }],
+        approvals: approvalTokensFor(requestState, h.config).map((token, index) => index === 0 ? issueApprovalToken({ approver: 'approver-a', secret: 'approver-a-secret-0123456789', stateHash: stateHashOf(requestState) }) : token),
+      });
+      expect(code(selfApproved)).toBe('approval_required');
       expect(h.transport.mutations).toHaveLength(0);
     }
   });

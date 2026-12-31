@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
-import { TOOL_NAMES } from '../../src/server/tools/registry.js';
+import { TOOL_NAMES, activeToolNames } from '../../src/server/tools/registry.js';
 import {
   GROUP_D_DESCRIPTIONS,
   GROUP_D_SCHEMAS,
@@ -25,7 +25,7 @@ import { loadConfig } from '../../src/config.js';
 import type { ToolResponse } from '../../src/types.js';
 import { testConfig } from '../helpers/test-env.js';
 import { loadCorpus } from '../corpus-loader.js';
-import { startTestHttp, rpc } from '../helpers/raw-http.js';
+import { startTestHttp, rpc, rpcErrorCode } from '../helpers/raw-http.js';
 import type { RawStdioClient as RawStdioClientType } from '../helpers/raw-stdio.js';
 
 /** Fixed upstream window end used by TC-D-001 and all deterministic fixtures. */
@@ -76,7 +76,7 @@ async function withHarness(
       ? new HttpResponse(null, { status: 304, headers: { ETag: '"rc-etag-1"' } })
       : HttpResponse.json(RC_BODY, { headers: { ETag: '"rc-etag-1"' } })
   ));
-  server.listen({ onUnhandledRequest: 'error' });
+  server.listen({ onUnhandledFrame: 'error' });
   server.use(http.get('*/w/api.php', ({ request }) => {
     calls.push({ url: request.url, headers: Object.fromEntries(request.headers.entries()) });
     return respond(new URL(request.url), calls.length, Object.fromEntries(request.headers.entries()));
@@ -133,7 +133,9 @@ describe('AC-120 — exactly one new tool, strict schema, no streaming surface',
     expect(TOOL_NAMES).toHaveLength(28);
     expect(TOOL_NAMES.filter((name) => name === 'get_recent_changes')).toHaveLength(1);
     expect(TOOL_NAMES.at(-6)).toBe('get_recent_changes');
-    const advertised = GROUP_D_SCHEMAS.get_recent_changes['~standard'].jsonSchema.input() as Record<string, unknown>;
+    // The wrapped schema accepts no options; the SDK interface types the argument as required.
+  const inputJson = GROUP_D_SCHEMAS.get_recent_changes['~standard'].jsonSchema.input as () => Record<string, unknown>;
+  const advertised = inputJson();
     expect(advertised['additionalProperties']).toBe(false);
     expect(Object.keys(advertised['properties'] as Record<string, unknown>).sort()).toEqual([
       'change_types', 'continue', 'include_bots', 'lang', 'limit', 'namespace', 'project', 'time_window_seconds',
@@ -148,7 +150,7 @@ describe('AC-120 — exactly one new tool, strict schema, no streaming surface',
   it('tools/list over stdio and HTTP carries the read-only, NON-idempotent annotations', async () => {
     const listed = await stdio.request('tools/list', {}, 9601);
     const tools = ((listed.body['result'] ?? {}) as Record<string, unknown>)['tools'] as Array<Record<string, unknown>>;
-    expect(tools).toHaveLength(28);
+    expect(tools).toHaveLength(activeToolNames().length);
     const tool = tools.find((entry) => entry['name'] === 'get_recent_changes');
     expect(tool).toBeDefined();
     expect(tool?.['annotations']).toMatchObject({
@@ -225,7 +227,7 @@ describe('AC-123 / TC-D-001 — exact bounded Action API GET, no SSE path', () =
       expect(result.isError).toBeUndefined();
       expect(calls).toHaveLength(1);
       expect(calls[0]?.url).toBe(
-        'https://en.wikipedia.org/w/api.php?action=query&format=json&list=recentchanges'
+        'https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&list=recentchanges'
         + '&rcprop=title%7Cids%7Cuser%7Ctimestamp%7Ccomment%7Csizes%7Cflags&rcnamespace=0&rclimit=10'
         + '&rcstart=2026-11-21T17%3A20%3A00Z&rcend=2026-11-21T17%3A15%3A00Z&rcshow=%21bot',
       );
@@ -363,7 +365,7 @@ describe('AC-127 / TC-D-005 — opaque, bounded, filter-bound continuation', () 
         [`~${Buffer.from(JSON.stringify(tooManyHops)).toString('base64url')}`, { namespace: 0, limit: 5, time_window_seconds: 300 }],
         [`~${Buffer.from(JSON.stringify(expired)).toString('base64url')}`, { namespace: 0, limit: 5, time_window_seconds: 300 }],
         ['~not-json-cursor', { namespace: 0, limit: 5, time_window_seconds: 300 }],
-        [encodeCursor(base), { namespace: 1, limit: 5, time_window_seconds: 300 }],
+        [encodeCursor({ ...base, v: 1 }), { namespace: 1, limit: 5, time_window_seconds: 300 }],
       ] as Array<[string, Record<string, unknown>]>) {
         const result = await call({ project: 'enwiki', ...args, continue: raw });
         expect(result.isError, raw).toBe(true);
@@ -483,7 +485,7 @@ describe('AC-129 / TC-D-007 — provenance, write-free errors and transports', (
       const mismatch = await rpc(httpServer.url, {
         id: 2, method: 'tools/call', params: { name: 'get_recent_changes', arguments: { project: 'enwiki' } },
       }, { nameHeader: 'get_summary' });
-      expect(mismatch.body['error']?.['code']).toBe(-32020);
+      expect(rpcErrorCode(mismatch)).toBe(-32020);
     } finally {
       await httpServer.close();
       client.close();

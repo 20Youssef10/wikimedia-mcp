@@ -35,7 +35,7 @@ export const WRITE_TOOL_DENYLIST: readonly string[] = [
 ];
 
 /** Env/config key shapes that would indicate a write-capable credential. */
-const WRITE_CREDENTIAL_KEY_PATTERN =
+export const WRITE_CREDENTIAL_KEY_PATTERN =
   /oauth|bot[_-]?password|write[_-]?(token|credential|secret)|access[_-]?token|refresh[_-]?token/i;
 
 type TokenPayload = { iat: number; n: string };

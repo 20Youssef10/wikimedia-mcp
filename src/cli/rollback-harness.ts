@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ToolResponse } from '../types.js';
 import type { AuditExport } from '../write/audit.js';
-import type { WriteToolName } from '../write/constants.js';
+import { WRITE_TOOL_NAMES, type WriteToolName } from '../write/constants.js';
 
 /**
  * WP5 — testwiki-only rollback RECORDING harness. The human performs the
@@ -205,6 +205,10 @@ export function buildHarnessPlan(flags: HarnessFlags): HarnessPlan {
   const project = typeof flags['project'] === 'string' ? flags['project'] : TESTWIKI_PROJECT;
   guardProject(project);
   const tool = typeof flags['tool'] === 'string' ? flags['tool'] : 'edit_page';
+  // L-S4: an unknown tool name must not silently produce a plan skeleton.
+  if (!(WRITE_TOOL_NAMES as readonly string[]).includes(tool)) {
+    throw new Error(`--tool must be one of ${WRITE_TOOL_NAMES.join(', ')}; got '${tool}'`);
+  }
   const mode: HarnessMode = flags['execute'] === true ? 'execute' : 'dry-run';
   const request: HarnessRequest = {
     project,

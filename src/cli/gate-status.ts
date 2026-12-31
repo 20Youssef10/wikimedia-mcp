@@ -31,31 +31,43 @@ export type GateRow = {
   signed: boolean;
 };
 
-/** Frozen baseline from implementation plan §2. Not derived from live state. */
+export type FixtureTestCounts = { passing: number; skipped: number; failed: number };
+
+/**
+ * Baseline provenance. A number appears here only when the repository can
+ * reproduce it; counts that used to be frozen in source (fixture tests,
+ * external QA scripts, a nightly load run) are `null` until measured.
+ */
 export const FROZEN_BASELINE = {
-  fixture_tests: { passing: 378, skipped: 5, source: 'npm test' },
+  fixture_tests: {
+    passing: null, skipped: null, failed: null,
+    source: 'measured by `wmcp gate:status` (it runs the fixture suite); never frozen in source',
+  },
   independent_qa: {
-    stdio: '16/16', http: '10/10', defect_regression: '9/9',
-    source: 'independent /tmp/opencode QA scripts',
+    stdio: null, http: null, defect_regression: null,
+    source: 'not evidenced in this repository: the external QA scripts cited by plan §2 were never committed; `npm run smoke` is the in-repository live check',
   },
   nightly_live: {
-    total: 330, measured: 300, peak_concurrency_max: 3,
-    m1_rate: 1, m4_429_count: 0, m5_coverage: 1, m6_coverage: 1,
-    overall_pass: true, source: 'reports/nightly-live.json + handoff/NIGHTLY-SCHEDULER.md',
+    overall_pass: null,
+    source: 'not evidenced in this repository: `reports/nightly-live.json` is generated, never committed; run the live gate off-peak (handoff/NIGHTLY-SCHEDULER.md)',
   },
   catalogue: { tools: 28, write_controls_wired: true, source: 'npm run verify:catalogue' },
   read_only_profile: {
     tools: 23, assertions: '5/5', source: 'READ_ONLY_PROFILE=1 npm run verify:read-only',
   },
-  acceptance_criteria: { range: 'AC-01..AC-155', status: 'all green' },
+  acceptance_criteria: { range: 'AC-01..AC-155', status: 'fixture-covered; AC-155 (three-way sign-off) is UNSIGNED' },
   dependencies: { new_paid_runtime_dependency: false, runtime_dependencies_unchanged: true },
 } as const;
+
+export type GateBaseline = Omit<typeof FROZEN_BASELINE, 'fixture_tests'> & {
+  fixture_tests: { passing: number | null; skipped: number | null; failed: number | null; source: string };
+};
 
 export type GateStatusReport = {
   schema_version: 1;
   generated_at: string;
   require_signed: boolean;
-  baseline: typeof FROZEN_BASELINE;
+  baseline: GateBaseline;
   gates: GateRow[];
 };
 
@@ -153,6 +165,8 @@ export type GateStatusDeps = {
   recordedGates?: ReadonlySet<GateId>;
   now?: () => number;
   requireSigned?: boolean;
+  /** Counts of a fresh fixture-suite run; omitted leaves them unmeasured (`null`). */
+  fixtureTests?: FixtureTestCounts;
 };
 
 /**
@@ -184,7 +198,12 @@ export function buildGateStatus(deps: GateStatusDeps = {}): GateStatusReport {
     schema_version: 1,
     generated_at: new Date(now()).toISOString().replace(/\.\d{3}Z$/, 'Z'),
     require_signed: deps.requireSigned === true,
-    baseline: FROZEN_BASELINE,
+    baseline: {
+      ...FROZEN_BASELINE,
+      fixture_tests: deps.fixtureTests === undefined
+        ? { ...FROZEN_BASELINE.fixture_tests }
+        : { ...deps.fixtureTests, source: FROZEN_BASELINE.fixture_tests.source },
+    },
     gates,
   };
 }
@@ -203,6 +222,15 @@ export function renderGateStatus(report: GateStatusReport): string {
   }
   const unsigned = report.gates.filter((gate) => !gate.signed).map((gate) => gate.id);
   lines.push('', `Unsigned gates (informational): ${unsigned.join(', ')}`);
-  lines.push('Baseline: 378 passing / 5 skipped; QA 16/16 + 10/10 + 9/9; catalogue 28; read-only 23 + 5/5.');
+  const tests = report.baseline.fixture_tests;
+  const measured = tests.passing !== null && tests.skipped !== null && tests.failed !== null;
+  const fixtureLine = measured
+    ? `${tests.passing} passing / ${tests.skipped} skipped / ${tests.failed} failed (measured for this report)`
+    : 'not measured (run `npm test`)';
+  lines.push(
+    `Baseline: fixture tests ${fixtureLine}; catalogue ${report.baseline.catalogue.tools}; `
+    + `read-only ${report.baseline.read_only_profile.tools} + ${report.baseline.read_only_profile.assertions}; `
+    + 'independent QA and nightly live gate: not evidenced in this repository.',
+  );
   return `${lines.join('\n')}\n`;
 }

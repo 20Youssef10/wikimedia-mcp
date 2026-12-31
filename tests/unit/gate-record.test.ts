@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildGateStatus } from '../../src/cli/gate-status.js';
@@ -22,7 +23,7 @@ const INPUT = {
 };
 
 let dir: string;
-beforeEach(() => { dir = mkdtempSync('/tmp/opencode/wmcp-gate-record-'); });
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'wmcp-gate-record-')); });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 function chainWithTwo(): RecordChain {

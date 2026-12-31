@@ -1,9 +1,11 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { WriteToolName } from '../write/constants.js';
 import {
-  buildGateStatus, GATE_IDS, renderGateStatus, type GateId,
+  buildGateStatus, GATE_IDS, renderGateStatus, type FixtureTestCounts, type GateId,
 } from './gate-status.js';
 import { DEFAULT_RECORD_PATH, parseRecordFlags, recordFromFlags, recordGateDecision } from './gate-record.js';
 import { isGateId, readRecordChain, RECORD_CHAIN_LABEL } from './record-chain.js';
@@ -12,6 +14,7 @@ import {
   type HarnessPlan,
 } from './rollback-harness.js';
 import { runConfigCli } from './config-generator.js';
+import { runApproveCli } from './approve.js';
 
 /**
  * Unified `wmcp` subcommand dispatcher and thin CLI entries. All commands are
@@ -29,12 +32,47 @@ function recordedGates(): Set<GateId> {
   return ids;
 }
 
+/**
+ * Measure the fixture suite instead of quoting a frozen count (M-29). Runs
+ * vitest with its JSON reporter in this package; returns null when the run
+ * cannot be executed or parsed so the report says "not measured" rather than
+ * guessing. `--skip-tests` leaves the counts unmeasured.
+ */
+export function measureFixtureTests(root: string, env: NodeJS.ProcessEnv = process.env): FixtureTestCounts | null {
+  const vitest = path.join(root, 'node_modules', 'vitest', 'vitest.mjs');
+  if (!existsSync(vitest)) return null;
+  const outFile = path.join(tmpdir(), `wmcp-gate-vitest-${process.pid}.json`);
+  try {
+    const run = spawnSync(process.execPath, [vitest, 'run', '--reporter=json', `--outputFile=${outFile}`], {
+      cwd: root, stdio: 'ignore', env: { ...env, CI: '1' },
+    });
+    if (run.error !== undefined) return null;
+    const summary = JSON.parse(readFileSync(outFile, 'utf8')) as {
+      numPassedTests?: number; numPendingTests?: number; numTodoTests?: number; numFailedTests?: number;
+    };
+    if (typeof summary.numPassedTests !== 'number') return null;
+    return {
+      passing: summary.numPassedTests,
+      skipped: (summary.numPendingTests ?? 0) + (summary.numTodoTests ?? 0),
+      failed: summary.numFailedTests ?? 0,
+    };
+  } catch {
+    return null;
+  } finally {
+    rmSync(outFile, { force: true });
+  }
+}
+
 export function runGateStatus(argv: readonly string[]): number {
   const requireSigned = argv.includes('--require-signed');
+  const skipTests = argv.includes('--skip-tests');
+  const measured = skipTests ? null : measureFixtureTests(PACKAGE_ROOT);
+  const fixtureTests = measured === null ? undefined : measured;
   const report = buildGateStatus({
     baseDir: PACKAGE_ROOT,
     requireSigned,
     recordedGates: recordedGates(),
+    ...(fixtureTests === undefined ? {} : { fixtureTests }),
   });
   console.log(renderGateStatus(report));
   const outPath = path.resolve(PACKAGE_ROOT, 'reports', 'gate-status.json');
@@ -113,7 +151,8 @@ export function runCli(argv: readonly string[]): number {
   if (group === 'gate' && command === 'record') return runGateRecord(rest);
   if (group === 'rollback-harness') return runRollbackCli(rest);
   if (group === 'config') return runConfigCli(command === undefined ? rest : [command, ...rest]);
-  console.log('Usage: wmcp gate status [--require-signed] | wmcp gate record ... | wmcp rollback-harness [--dry-run|--execute ...] | wmcp config <host> [--url URL] [--out FILE] | wmcp config --list');
+  if (group === 'approve') return runApproveCli(rest);
+  console.log('Usage: wmcp gate status [--require-signed] | wmcp gate record ... | wmcp rollback-harness [--dry-run|--execute ...] | wmcp config <host> [--url URL] [--out FILE] | wmcp config --list | wmcp approve --approver <id> --state <requestState> [--ttl 900]');
   console.log(`Gates: ${GATE_IDS.join(', ')}`);
   return 2;
 }

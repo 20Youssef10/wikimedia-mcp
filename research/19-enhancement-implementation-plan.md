@@ -31,9 +31,9 @@ Before WP1, capture and freeze the current verified baseline. This is a measurem
 | Signal | Frozen baseline (must hold after every WP) | Source of truth |
 |---|---|---|
 | Fixture test suite | **378 tests passing** | `npm test` |
-| Independent QA — stdio | **16/16** | independent `/tmp/opencode` QA script (per handoff) |
-| Independent QA — HTTP | **10/10** | independent `/tmp/opencode` QA script |
-| Independent QA — defect regression | **9/9** | independent `/tmp/opencode` QA script |
+| Independent QA — stdio | **16/16** | external QA script, not part of this repository (result as recorded on 2026-11-21; not re-runnable from the repository) |
+| Independent QA — HTTP | **10/10** | external QA script, not part of this repository (as recorded on 2026-11-21) |
+| Independent QA — defect regression | **9/9** | external QA script, not part of this repository (as recorded on 2026-11-21) |
 | Nightly live gate | **PASS** (330 calls; M1=1.0; M4=0 429s; M5/M6=1.0) | `reports/nightly-live.json`, `NIGHTLY-SCHEDULER.md` |
 | Default catalogue | **28 tools**, all write controls wired | `npm run verify:catalogue` |
 | Read-only profile | **23 tools**, **5/5** read-only assertions | `READ_ONLY_PROFILE=1 npm run verify:read-only` |
@@ -43,7 +43,7 @@ Before WP1, capture and freeze the current verified baseline. This is a measurem
 **Precondition commands (run once, record output in the WP1 gate report):**
 
 ```sh
-cd /data/data/com.termux/files/home/wiki-mcp/wikimedia-mcp
+# run from the repository root
 npm run build && npm run typecheck && npm test
 npm run verify:catalogue
 READ_ONLY_PROFILE=1 npm run verify:read-only

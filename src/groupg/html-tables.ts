@@ -88,15 +88,37 @@ function classesOf(openTag: string): string[] {
   return value === undefined ? [] : value.trim().split(/\s+/).filter((token) => token.length > 0);
 }
 
-/** Remove every nested <table> block (innermost first) from cell/caption text. */
+/**
+ * Remove every nested <table> block from cell/caption text. A depth-counting
+ * scanner (not a lazy regex) so content after a deeply nested table can never
+ * leak into the parent cell (L-26).
+ */
 function stripNestedTables(fragment: string): string {
-  let out = fragment;
-  let previous: string;
-  do {
-    previous = out;
-    out = out.replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi, '');
-  } while (out !== previous);
-  return out;
+  const openRe = /<table\b/gi;
+  const closeRe = /<\/table\s*>/gi;
+  let out = '';
+  let cursor = 0;
+  let depth = 0;
+  let nextOpen = openRe.exec(fragment);
+  let nextClose = closeRe.exec(fragment);
+  while (depth > 0 || nextOpen !== null) {
+    if (depth > 0 && (nextOpen === null || (nextClose !== null && nextClose.index < nextOpen.index))) {
+      if (nextClose === null) break;
+      depth -= 1;
+      if (depth === 0) cursor = nextClose.index + nextClose[0].length;
+      nextClose = closeRe.exec(fragment);
+      continue;
+    }
+    if (nextOpen === null) break;
+    if (depth === 0) out += fragment.slice(cursor, nextOpen.index);
+    depth += 1;
+    nextOpen = openRe.exec(fragment);
+  }
+  if (depth > 0) {
+    // Unterminated nested table: drop everything from its opening tag.
+    return out;
+  }
+  return out + fragment.slice(cursor);
 }
 
 function captionOf(inner: string): string | null {
@@ -189,7 +211,10 @@ export function parseTables(html: string): ParseResult {
     let headerFound = false;
     for (const rowInner of rowInners) {
       const cells = cellsOf(rowInner);
-      if (!headerFound && cells.some((cell) => cell.header)) {
+      // M-26: only a row made ENTIRELY of header cells is a header row. A mixed
+      // row (`<th scope="row">…</th><td>…</td>`) is a data row whose header
+      // cells are kept as ordinary cells, so no data is silently discarded.
+      if (!headerFound && cells.length > 0 && cells.every((cell) => cell.header)) {
         headers = cells.filter((cell) => cell.header)
           .map((cell) => toCell(cell))
           .map((converted) => {

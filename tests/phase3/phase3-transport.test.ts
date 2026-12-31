@@ -41,7 +41,7 @@ describe('AC-90 — Phase 3 tools/call over stdio and Streamable HTTP', () => {
     const client = new WikimediaClient(config, { useDispatcher: false });
     const harness = createPhase3Harness();
     installFixtures(harness);
-    harness.server.listen({ onUnhandledRequest: 'bypass' });
+    harness.server.listen({ onUnhandledFrame: 'bypass' });
     let server: TestHttpServer | undefined;
     try {
       server = await startTestHttp(config, client);
@@ -66,11 +66,11 @@ describe('AC-91 — UA, concurrency and class pacing', () => {
   it('every outbound Phase 3 call carries the configured User-Agent', async () => {
     const harness = createPhase3Harness();
     installFixtures(harness);
-    harness.server.listen({ onUnhandledRequest: 'bypass' });
+    harness.server.listen({ onUnhandledFrame: 'bypass' });
     try {
-      await harness.handlers['get_pageviews']({ article: 'Earth', start: '20261101', end: '20261103' });
+      await harness.handlers['get_pageviews']!({ article: 'Earth', start: '20261101', end: '20261103' });
       harness.state.simulate = 'beta-404';
-      await harness.handlers['get_file_metadata']({ filename: 'File:Commons-logo.svg', project: 'commonswiki' });
+      await harness.handlers['get_file_metadata']!({ filename: 'File:Commons-logo.svg', project: 'commonswiki' });
       expect(harness.state.userAgents.length).toBeGreaterThan(0);
       expect(harness.state.userAgents.every((ua) => ua.includes('WikiMCP-Test'))).toBe(true);
       expect(harness.client.limiter.ceiling).toBeLessThanOrEqual(3);
@@ -102,9 +102,9 @@ describe('AC-93 — 429 stays on source and honours Retry-After (TC-C-010)', () 
     const harness = createPhase3Harness({ RETRY_MAX_ATTEMPTS: '3', RETRY_AFTER_FALLBACK_MS: '1' });
     harness.state.simulate = '429-retry-after-0';
     installFixtures(harness);
-    harness.server.listen({ onUnhandledRequest: 'bypass' });
+    harness.server.listen({ onUnhandledFrame: 'bypass' });
     try {
-      const result = await harness.handlers['get_pageviews']({
+      const result = await harness.handlers['get_pageviews']!({
         article: 'Earth', start: '20261101', end: '20261103',
       });
       expect(result.isError).toBeUndefined();

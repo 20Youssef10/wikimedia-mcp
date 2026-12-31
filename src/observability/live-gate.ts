@@ -1,9 +1,13 @@
 import { ConcurrencyLimiter } from '../upstream/limiter.js';
+import { TokenBucket } from '../upstream/pacing.js';
+
+export { TokenBucket };
 
 /** Nightly load profile (contract 09 §4.1–§4.5). */
 export type ToolClass = 'R' | 'A';
 
-export const REST_TOOLS = new Set(['get_summary', 'get_feed', 'get_related_pages', 'get_languages']);
+/** Class R (REST) tools; `get_languages` uses the Action API and is class A. */
+export const REST_TOOLS = new Set(['get_summary', 'get_feed', 'get_related_pages', 'get_random_page']);
 
 export function toolClass(tool: string): ToolClass {
   return REST_TOOLS.has(tool) ? 'R' : 'A';
@@ -95,7 +99,7 @@ export function computeMetrics(
   const m2Rate = ratio(measured.filter((item) => item.singleCall).length, measured.length);
   const m5Coverage = ratio(contents.filter((item) => item.hasProvenance).length, contents.length);
   const m6Coverage = ratio(errors.filter((item) => item.errorActionable).length, errors.length);
-  const count429 = measured.filter((item) => item.upstream429).length + ok.filter((item) => item.upstream429).length;
+  const count429 = measured.filter((item) => item.upstream429).length;
 
   const report: LiveGateReport = {
     overallPass: false,
@@ -116,37 +120,6 @@ export function computeMetrics(
   report.overallPass = report.m1.pass && report.m2.pass && report.m3.pass
     && report.m4.pass && report.m5.pass && report.m6.pass;
   return report;
-}
-
-/** 2 req/s token bucket with burst 3 (contract 09 §4.1). */
-export class TokenBucket {
-  private tokens: number;
-  private lastRefill: number;
-
-  constructor(
-    private readonly ratePerSecond: number,
-    private readonly burst: number,
-    private readonly now: () => number = () => Date.now(),
-  ) {
-    this.tokens = burst;
-    this.lastRefill = now();
-  }
-
-  /** Milliseconds to wait before one token is available; consumes it. */
-  waitMs(): number {
-    const current = this.now();
-    const elapsed = Math.max(0, current - this.lastRefill);
-    this.tokens = Math.min(this.burst, this.tokens + elapsed * this.ratePerSecond / 1000);
-    this.lastRefill = current;
-    if (this.tokens >= 1) {
-      this.tokens -= 1;
-      return 0;
-    }
-    const delay = Math.ceil((1 - this.tokens) * 1000 / this.ratePerSecond);
-    this.tokens = 0;
-    this.lastRefill = current + delay;
-    return delay;
-  }
 }
 
 export type RunnerOptions = {
@@ -171,24 +144,35 @@ export class LiveGateRunner {
     options: RunnerOptions = {},
   ) {
     this.limiter = new ConcurrencyLimiter(config.concurrency);
-    this.bucket = new TokenBucket(config.ratePerSecond, config.burst, options.now);
+    this.bucket = new TokenBucket(config.ratePerSecond, config.burst, { now: options.now ?? (() => Date.now()), sleep: async () => {} });
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.now = options.now ?? (() => Date.now());
   }
 
+  /**
+   * M-28: jobs run with up to `config.concurrency` in flight so the gate
+   * exercises the real semaphore and pacing profile. Results keep job order.
+   */
   async run(jobs: ReadonlyArray<() => Promise<Observation>>): Promise<Observation[]> {
-    const results: Observation[] = [];
-    for (const [index, job] of jobs.entries()) {
-      const wait = this.bucket.waitMs();
-      if (wait > 0) await this.sleep(wait);
-      const observation = await this.limiter.run(async () => {
-        const start = this.now();
-        const value = await job();
-        return { ...value, durationMs: value.durationMs || this.now() - start, warmup: index < this.config.warmupCalls };
-      });
-      results.push(observation);
-    }
-    return results;
+    const results = new Array<Observation | undefined>(jobs.length);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const index = next;
+        next += 1;
+        if (index >= jobs.length) return;
+        const wait = this.bucket.waitMs();
+        if (wait > 0) await this.sleep(wait);
+        results[index] = await this.limiter.run(async () => {
+          const start = this.now();
+          const value = await jobs[index]!();
+          return { ...value, durationMs: value.durationMs || this.now() - start, warmup: index < this.config.warmupCalls };
+        });
+      }
+    };
+    const workers = Math.max(1, Math.min(this.limiter.ceiling, jobs.length));
+    await Promise.all(Array.from({ length: workers }, () => worker()));
+    return results as Observation[];
   }
 
   get peakConcurrency(): number { return this.limiter.peakCount; }

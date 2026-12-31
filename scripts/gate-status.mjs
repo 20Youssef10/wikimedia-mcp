@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // WP1 — thin ESM entry for `npm run gate:status`.
-// Run AFTER `npm run build`: node scripts/gate-status.mjs [--require-signed]
+// Run AFTER `npm run build`: node scripts/gate-status.mjs [--require-signed] [--skip-tests]
+// Measures the fixture suite unless --skip-tests is given.
 // Mirrors scripts/assert-catalogue.mjs: import the shipped dist module.
 
 import { existsSync } from 'node:fs';

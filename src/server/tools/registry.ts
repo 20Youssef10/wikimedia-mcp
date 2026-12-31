@@ -1,10 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { McpServer, SUPPORTED_PROTOCOL_VERSIONS, type McpServerOptions, type StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 import type { Config } from '../../config.js';
 import type { ToolResponse } from '../../types.js';
 import type { WikimediaClient } from '../../upstream/client.js';
 import { SERVER_INSTRUCTIONS } from '../instructions.js';
 import { DISCOVERY } from '../discover.js';
-import { cacheHints } from '../../protocol/caching.js';
+import { assertNoCacheFields, cacheHints } from '../../protocol/caching.js';
 import { createHandlers } from './handlers.js';
 import { toolAnnotations } from './annotations.js';
 import { PHASE1_TOOL_NAMES, TOOL_DESCRIPTIONS, TOOL_SCHEMAS } from './schemas.js';
@@ -41,6 +42,10 @@ export const TOOL_NAMES: readonly string[] = [
   ...WRITE_TOOL_NAMES,
 ];
 
+/** Stable identity constants re-exported for the resource document and transports. */
+export { SERVER_NAME, SERVER_VERSION } from '../../protocol/result.js';
+export { SUPPORTED_PROTOCOL_VERSION } from '../../protocol/meta.js';
+
 /** A read-only deployment can still assert the 23-tool catalogue via READ_ONLY_PROFILE=1. */
 export function activeToolNames(env: NodeJS.ProcessEnv = process.env): readonly string[] {
   return isReadOnlyProfile(env)
@@ -48,17 +53,28 @@ export function activeToolNames(env: NodeJS.ProcessEnv = process.env): readonly 
     : TOOL_NAMES;
 }
 
-/** Translate SDK MRTR/HTTP context into the server-side write invocation. */
-function writeInvocation(
-  name: string,
+/** Approvals travel in the request `_meta` extension namespace, never in tool arguments. */
+export const APPROVALS_META_KEY = 'io.wikimedia-mcp/approvals';
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+/**
+ * Translate SDK MRTR/HTTP context into the server-side write invocation.
+ *
+ * The SDK lifts its four reserved `_meta` keys into `ctx.mcpReq.envelope` and
+ * leaves extension keys (ours included) in `ctx.mcpReq._meta`; both are read so
+ * the approvals are found whichever SDK shape is in use.
+ */
+export function writeInvocation(
   raw: Record<string, unknown>,
   ctx: unknown,
   token: string,
   signal: AbortSignal | undefined,
 ): WriteInvocation {
-  const record = ctx !== null && typeof ctx === 'object' ? ctx as Record<string, unknown> : {};
-  const mcpReq = record['mcpReq'] !== null && typeof record['mcpReq'] === 'object'
-    ? record['mcpReq'] as Record<string, unknown> : {};
+  const record = asRecord(ctx);
+  const mcpReq = asRecord(record['mcpReq']);
   const rawState = mcpReq['requestState'];
   let requestState: string | undefined;
   if (typeof rawState === 'function') {
@@ -68,18 +84,16 @@ function writeInvocation(
   const inputResponses = answers !== null && typeof answers === 'object' && !Array.isArray(answers)
     ? Object.entries(answers as Record<string, unknown>).map(([id, value]) => ({ id, value }))
     : undefined;
-  const envelope = mcpReq['envelope'] !== null && typeof mcpReq['envelope'] === 'object'
-    ? mcpReq['envelope'] as Record<string, unknown> : {};
-  const rawApprovals = envelope['io.wikimedia-mcp/approvals'];
+  const extensionMeta = asRecord(mcpReq['_meta']);
+  const envelope = asRecord(mcpReq['envelope']);
+  const rawApprovals = extensionMeta[APPROVALS_META_KEY] ?? envelope[APPROVALS_META_KEY];
   const approvals = Array.isArray(rawApprovals)
     ? rawApprovals.filter((entry): entry is string => typeof entry === 'string') : undefined;
-  const http = record['http'] !== null && typeof record['http'] === 'object'
-    ? record['http'] as Record<string, unknown> : {};
+  const http = asRecord(record['http']);
   const req = http['req'] as Request | undefined;
   const origin = typeof req?.headers?.get === 'function' ? (req.headers.get('origin') ?? 'stdio') : 'stdio';
   const id = mcpReq['id'];
   const correlationId = typeof id === 'string' || typeof id === 'number' ? String(id) : undefined;
-  void name;
   return {
     raw, token, origin,
     ...(requestState === undefined ? {} : { requestState }),
@@ -126,6 +140,7 @@ export function buildMcpServer(config: Config, client: WikimediaClient): McpServ
   };
 
   const server = new McpServer({ name: DISCOVERY.serverInfo.name, version: DISCOVERY.serverInfo.version }, options);
+  const sessionKey = randomUUID();
 
   const writeProfile = isReadOnlyProfile() ? undefined : defaultWriteRuntime(config);
   const writeHandlers = writeProfile === undefined ? {} : createWriteHandlers(writeProfile.runtime);
@@ -154,7 +169,11 @@ export function buildMcpServer(config: Config, client: WikimediaClient): McpServ
     const schema = schemas[name];
     const handler = handlers[name as keyof typeof handlers];
     const description = descriptions[name];
-    if (schema === undefined || handler === undefined || description === undefined) continue;
+    // A catalogue entry without a schema, handler or description is a
+    // programming error; fail loudly rather than silently dropping the tool.
+    if (schema === undefined || handler === undefined || description === undefined) {
+      throw new Error(`tool '${name}' is in the catalogue but is missing its ${schema === undefined ? 'schema' : handler === undefined ? 'handler' : 'description'}`);
+    }
     const isWrite = (WRITE_TOOL_NAMES as readonly string[]).includes(name);
     const annotations = toolAnnotations(name);
     server.registerTool(
@@ -165,9 +184,17 @@ export function buildMcpServer(config: Config, client: WikimediaClient): McpServ
           ? args as Record<string, unknown> : {};
         if (isWrite && writeProfile !== undefined) {
           const writeHandler = (writeHandlers as unknown as Record<string, (r: Record<string, unknown>, i: WriteInvocation) => Promise<ToolResponse>>)[name]!;
-          return writeHandler(raw, writeInvocation(name, raw, ctx, writeProfile.token, signalFromContext(ctx)));
+          return writeHandler(raw, writeInvocation(raw, ctx, writeProfile.token(), signalFromContext(ctx)));
         }
-        return (handler as (input: Record<string, unknown>, signal?: AbortSignal) => Promise<ToolResponse>)(raw, signalFromContext(ctx));
+        // The per-connection session key feeds count-only demand telemetry (WP6).
+        const result = await (handler as (input: Record<string, unknown>, signal?: AbortSignal, sessionKey?: string) => Promise<ToolResponse>)(
+          raw, signalFromContext(ctx), sessionKey,
+        );
+        // AC-09: a tools/call result never carries SDK cache fields.
+        if (!assertNoCacheFields(result.structuredContent)) {
+          throw new Error(`tool '${name}' returned a cache-hint field on a tools/call result`);
+        }
+        return result;
       },
     );
   }

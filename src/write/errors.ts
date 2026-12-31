@@ -16,7 +16,7 @@ const HINTS: Partial<Record<ToolErrorCode, string>> = {
   blast_radius_exceeded: 'Narrow the target or reduce the size; a configured write limit was exceeded.',
   write_halted: 'The write kill switch is engaged or a credential was revoked; no write was attempted.',
   target_changed: 'The target changed after preview; fetch a fresh preview before retrying.',
-  approval_required: 'Obtain two distinct configured approvers (neither the requester) before retrying.',
+  approval_required: 'Have two distinct configured approvers (neither the requester) each mint an approval token for the preview requestState with `wmcp approve`, then retry with both tokens.',
   licence_not_signed_off: 'Supply an allowlisted licence with attribution, author and source URL, and record the ToU sign-off.',
   rate_limited: 'Wait for retry_after_seconds and retry.',
   upstream_unavailable: 'Retry shortly; the upstream wiki is temporarily unavailable.',
@@ -62,6 +62,14 @@ export function writeErrorResult(name: string, error: unknown): ToolResponse {
       hint: t.hint,
       action: t.action,
       details: { ...t.details, tool: name, backend: t.details['backend'] ?? 'write' },
+    });
+  }
+  // Cancellation and deadlines are timeouts, never programming faults (L-15).
+  if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+    return errorToolResult('timeout', 'The upstream request was cancelled or timed out. Retry with a smaller payload or narrower target.', {
+      retryable: true,
+      hint: HINTS.timeout ?? null,
+      details: { tool: name },
     });
   }
   return errorToolResult('internal_error', 'An internal error occurred in a write tool. Retry with the correlation ID.', {

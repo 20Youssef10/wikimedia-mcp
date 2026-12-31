@@ -24,4 +24,10 @@ console.log('--- tools/call get_summary Earth ---');
 console.log(JSON.stringify(summary, null, 2));
 
 client.close();
+const failed = !Array.isArray(listed) || listed.length === 0
+  || (summary as { error?: unknown }).error !== undefined;
+if (failed) {
+  console.error('SMOKE FAILED: tools/list was empty or get_summary returned an error.');
+  process.exit(1);
+}
 process.exit(0);

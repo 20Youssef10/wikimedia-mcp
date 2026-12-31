@@ -2,6 +2,7 @@ import { setupServer, type SetupServer } from 'msw/node';
 import { http, HttpResponse } from 'msw';
 import { WikimediaClient } from '../../src/upstream/client.js';
 import { createHandlers } from '../../src/server/tools/handlers.js';
+import type { AnyToolHandlers } from '../helpers/handlers.js';
 import { testConfig } from '../helpers/test-env.js';
 import type { Config } from '../../src/config.js';
 import type { ToolResponse } from '../../src/types.js';
@@ -28,7 +29,7 @@ export function newState(): Phase3State {
 export type Phase3Harness = {
   config: Config;
   client: WikimediaClient;
-  handlers: ReturnType<typeof createHandlers>;
+  handlers: AnyToolHandlers;
   server: SetupServer;
   state: Phase3State;
   close: () => void;
@@ -171,7 +172,7 @@ export function installFixtures(harness: Phase3Harness): void {
           },
         })] } } } });
       }
-      return HttpResponse.json({ query: { pages: { 1: { title: 'File:Example.jpg', pageid: 43894484, imageinfo: [imageInfo()] } } } });
+      return HttpResponse.json({ query: { pages: { 1: { title: 'File:Example.jpg', pageid: 43894484, revisions: [{ revid: 817442036 }], imageinfo: [imageInfo()] } } } });
     }),
     http.get('https://commons.wikimedia.org/w/rest.php/attribution/:version/pages/:title/signals', ({ request }) => {
       const url = request.url;

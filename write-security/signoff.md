@@ -11,16 +11,16 @@
 
 ## G8 — upload licence / ToU
 - The upload compliance checklist (`upload-tou-checklist.md`) remains **PENDING human Legal/Compliance review**. It is deliberately **not** marked complete.
-- `MCP_UPLOAD_TOU_SIGNED_BY` has no genuine named sign-off. The default write configuration leaves it empty, so `upload_file` preview/dry-run works but real upload execution fails closed with `licence_not_signed_off` until a human compliance owner supplies a real record.
+- `MCP_UPLOAD_TOU_SIGNED_BY` has no genuine named sign-off. The inert default write configuration leaves it empty. A configured deployment is refused at boot unless the same name appears on a `Signature:` line in `upload-tou-checklist.md`; without that record `upload_file` preview/dry-run works but real upload execution fails closed with `licence_not_signed_off` until a human compliance owner supplies a real record.
 - The Product Owner accepted this residual risk with the enable instruction.
 
 ## G7 — rollback
 - Dry-run and diff preview are fixture-evidenced. **Rollback execution on a real wiki is untested**; only documented procedures exist (`rollback-runbooks.md`). No real rollback should be assumed.
 
 ## Production-only gaps (documented, not closed by this decision)
-- **G2:** no real issuer/CIMD/JWKS round-trip was exercised. The default write configuration has no issuer configured, so all write calls fail closed with `authentication_required`/`invalid_issuer` until an operator supplies real OAuth configuration.
+- **G2:** no real issuer/CIMD/JWKS round-trip was exercised. The default write configuration has no issuer configured, so all write calls fail closed with `authentication_required` until an operator supplies real OAuth configuration (an issuer that does not match the token's signed `iss` claim is then rejected with `invalid_issuer`).
 - **G10:** TLS termination at a proxy with forwarded `Origin`/`Host`/`Mcp-*` headers is a deployment responsibility and was not evidenced. Header/CSRF validation logic is active.
-- **G11:** the out-of-band approver identities and channel are not deployed. Two distinct configured approvers are still enforced in code; no real approver subjects exist in the default configuration.
+- **G11:** the out-of-band approver identities and channel are not deployed. Two distinct configured approvers, each evidenced by a signed approval token (`wmcp approve`, `write-security/two-person-approval-runbook.md`), are enforced in code; no real approver identities or secrets exist in the default configuration.
 - **G12:** the drill was executed in the isolated fixture harness only; real issuer revocation and a production audit WORM sink were not exercised.
 
 ## Residual risk accepted

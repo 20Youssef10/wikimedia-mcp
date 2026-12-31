@@ -62,11 +62,26 @@ describe('WP1 — gate status CLI', () => {
     expect(text.endsWith('\n')).toBe(true);
     const parsed = JSON.parse(text) as typeof report;
     expect(parsed.baseline).toEqual(FROZEN_BASELINE);
-    expect(parsed.baseline.fixture_tests.passing).toBe(378);
-    expect(parsed.baseline.fixture_tests.skipped).toBe(5);
-    expect(parsed.baseline.independent_qa).toMatchObject({ stdio: '16/16', http: '10/10', defect_regression: '9/9' });
+    // M-29: no count is frozen in source; what the repository cannot reproduce is null.
+    expect(parsed.baseline.fixture_tests).toMatchObject({ passing: null, skipped: null, failed: null });
+    expect(parsed.baseline.independent_qa).toMatchObject({ stdio: null, http: null, defect_regression: null });
+    expect(parsed.baseline.nightly_live.overall_pass).toBeNull();
+    expect(JSON.stringify(parsed.baseline)).not.toMatch(/\/tmp\/|opencode|termux/i);
     expect(parsed.baseline.catalogue.tools).toBe(28);
     expect(parsed.baseline.read_only_profile).toMatchObject({ tools: 23, assertions: '5/5' });
     expect(parsed.generated_at).toBe('2026-11-21T00:00:00Z');
+  });
+
+  it('embeds measured fixture counts when supplied and renders them instead of a frozen number', () => {
+    const report = buildGateStatus({
+      baseDir: ROOT, fixtureTests: { passing: 512, skipped: 5, failed: 0 },
+    });
+    expect(report.baseline.fixture_tests).toMatchObject({ passing: 512, skipped: 5, failed: 0 });
+    const rendered = renderGateStatus(report);
+    expect(rendered).toContain('512 passing / 5 skipped / 0 failed (measured for this report)');
+    expect(rendered).not.toMatch(/\b378\b/);
+    const unmeasured = renderGateStatus(buildGateStatus({ baseDir: ROOT }));
+    expect(unmeasured).toContain('not measured (run `npm test`)');
+    expect(unmeasured).toContain('not evidenced in this repository');
   });
 });

@@ -297,7 +297,7 @@ describe('WP6 — handler instrumentation (fixture only)', () => {
   const client = new WikimediaClient(config, { useDispatcher: false });
 
   beforeAll(() => {
-    msw.listen({ onUnhandledRequest: 'bypass' });
+    msw.listen({ onUnhandledFrame: 'bypass' });
     msw.use(
       http.get('*/w/api.php', () => HttpResponse.json({ query: { search: [] } })),
       http.get('*/api/rest_v1/page/summary/*', () => new HttpResponse(null, { status: 404 })),

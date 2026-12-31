@@ -18,7 +18,8 @@ export async function startTestHttp(
 }
 
 export type RpcEnvelope = {
-  jsonrpc: '2.0';
+  /** Added by `rpc()` when not supplied. */
+  jsonrpc?: '2.0';
   id?: number | string;
   method: string;
   params?: Record<string, unknown>;
@@ -51,6 +52,13 @@ export type RpcOptions = {
 };
 
 /** Send a raw JSON-RPC request with the required 2026-07-28 routing headers. */
+/** `error.code` of a JSON-RPC error body, or undefined when the body has none. */
+export function rpcErrorCode(result: RawResult): unknown {
+  const error = result.body['error'];
+  return error !== null && typeof error === 'object' && !Array.isArray(error)
+    ? (error as Record<string, unknown>)['code'] : undefined;
+}
+
 export async function rpc(
   url: string,
   request: RpcEnvelope,

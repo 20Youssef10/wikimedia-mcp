@@ -11,7 +11,7 @@ const client = new WikimediaClient(config, { useDispatcher: false });
 const handlers = createHandlers(client, config);
 
 beforeAll(() => {
-  msw.listen({ onUnhandledRequest: 'bypass' });
+  msw.listen({ onUnhandledFrame: 'bypass' });
   // MediaWiki Action API returns HTTP 200 for missing pages (finding H1).
   msw.use(http.get('*/w/api.php', ({ request }) => {
     const url = new URL(request.url);

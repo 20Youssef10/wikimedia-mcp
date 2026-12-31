@@ -91,7 +91,7 @@ describe('H3 / TC-A-014 — 429 then success with Retry-After', () => {
   let calls = 0;
 
   beforeAll(() => {
-    msw.listen({ onUnhandledRequest: 'bypass' });
+    msw.listen({ onUnhandledFrame: 'bypass' });
     msw.use(http.get('*/api/rest_v1/page/summary/:title', ({ request, params }) => {
       const title = String(params['title'] ?? '');
       if (title.includes('RateLimitedEarth')) {

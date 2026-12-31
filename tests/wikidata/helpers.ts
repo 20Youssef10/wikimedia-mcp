@@ -2,6 +2,7 @@ import { setupServer } from 'msw/node';
 import { http, HttpResponse } from 'msw';
 import { WikimediaClient } from '../../src/upstream/client.js';
 import { createHandlers } from '../../src/server/tools/handlers.js';
+import type { AnyToolHandlers } from '../helpers/handlers.js';
 import { testConfig } from '../helpers/test-env.js';
 import { clearSparqlCaches } from '../../src/upstream/wikidata-sparql.js';
 
@@ -20,7 +21,7 @@ export function sparqlJson(vars: string[], bindings: Record<string, unknown>[]):
 export type Harness = {
   server: ReturnType<typeof setupServer>;
   client: WikimediaClient;
-  handlers: ReturnType<typeof createHandlers>;
+  handlers: AnyToolHandlers;
   config: ReturnType<typeof testConfig>;
   calls: Array<{ url: string; endpoint: string }>;
   sleepMs: number[];
@@ -60,8 +61,16 @@ export function useWdqsSequence(
     const response = responses[Math.min(index, responses.length - 1)];
     index += 1;
     if (response === undefined) return HttpResponse.json(sparqlJson([], []));
-    if (response.rawText !== undefined) return new HttpResponse(response.rawText, { status: response.status, headers: response.headers });
-    return HttpResponse.json(response.body ?? sparqlJson([], []), { status: response.status, headers: response.headers });
+    if (response.rawText !== undefined) {
+      return new HttpResponse(response.rawText, {
+        status: response.status,
+        ...(response.headers === undefined ? {} : { headers: response.headers }),
+      });
+    }
+    return HttpResponse.json(response.body ?? sparqlJson([], []), {
+      status: response.status,
+      ...(response.headers === undefined ? {} : { headers: response.headers }),
+    });
   }));
 }
 

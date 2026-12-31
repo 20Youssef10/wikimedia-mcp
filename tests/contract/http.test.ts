@@ -4,7 +4,7 @@ import { WikimediaClient } from '../../src/upstream/client.js';
 import { createMswServer } from '../helpers/msw.js';
 import { startTestHttp, rpc, type TestHttpServer } from '../helpers/raw-http.js';
 import { testConfig } from '../helpers/test-env.js';
-import { TOOL_NAMES } from '../../src/server/tools/registry.js';
+import { activeToolNames } from '../../src/server/tools/registry.js';
 import { WRITE_TOOL_NAMES } from '../../src/write/constants.js';
 
 const msw = createMswServer();
@@ -14,7 +14,7 @@ const seenUserAgents: string[] = [];
 const seenUrls: string[] = [];
 
 beforeAll(async () => {
-  msw.listen({ onUnhandledRequest: 'bypass' });
+  msw.listen({ onUnhandledFrame: 'bypass' });
   msw.events.on('request:start', ({ request }) => {
     // Only track real upstream calls, not the test harness's localhost RPC calls.
     if (!/wikimedia\.org|wikipedia\.org/.test(request.url)) return;
@@ -96,7 +96,7 @@ describe('A. Discovery and protocol surface', () => {
     const response = await call({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} });
     const result = response.body['result'] as Record<string, unknown>;
     const tools = result['tools'] as Array<Record<string, unknown>>;
-    expect(tools.map((tool) => tool['name'])).toEqual(TOOL_NAMES);
+    expect(tools.map((tool) => tool['name'])).toEqual([...activeToolNames()]);
     for (const tool of tools) {
       expect((tool['inputSchema'] as Record<string, unknown>)?.['type']).toBe('object');
       const expected = (WRITE_TOOL_NAMES as readonly string[]).includes(String(tool['name']))

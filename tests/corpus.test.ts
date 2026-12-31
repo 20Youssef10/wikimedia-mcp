@@ -20,7 +20,7 @@ const retryHandlers = createHandlers(retryClient, retryConfig);
 let rateLimitedCalls = 0;
 
 beforeAll(() => {
-  msw.listen({ onUnhandledRequest: 'bypass' });
+  msw.listen({ onUnhandledFrame: 'bypass' });
   msw.use(http.get('*/api/rest_v1/page/summary/RateLimitedEarth', () => {
     rateLimitedCalls += 1;
     if (rateLimitedCalls === 1) {

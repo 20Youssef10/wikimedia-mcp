@@ -4,6 +4,7 @@ import { asRecord, type WikimediaClient } from '../upstream/client.js';
 import { errorToolResult, okToolResult } from '../protocol/result.js';
 import { enforceResultLimit } from '../protocol/limits.js';
 import { UpstreamError } from '../upstream/retry.js';
+import { isCancellation } from '../protocol/errors.js';
 import {
   SparqlExecutionError, SparqlGuardError, SparqlParseError, SparqlRunner,
   LABEL_SERVICE_TIMEOUT_MS, guardQuery, usesLabelService, type SparqlSuccess,
@@ -279,7 +280,7 @@ export function createWikidataHandlers(
             const link = asRecord(value) ?? {};
             sitelinks[site] = {
               title: typeof link['title'] === 'string' ? link['title'] : '',
-              url: typeof link['url'] === 'string' ? link['url'] : sitelinkUrl(site, String(link['title'] ?? '')),
+              url: sitelinkUrl(site, String(link['title'] ?? '')),
               badges: Array.isArray(link['badges']) ? link['badges'] : [],
             };
           }
@@ -313,13 +314,18 @@ export function createWikidataHandlers(
           });
         }
         const root = asRecord(response.json) ?? {};
-        let rawStatements: unknown[] = [];
-        if (Array.isArray(root['statements'])) rawStatements = root['statements'];
-        else if (Array.isArray(root[pid])) rawStatements = root[pid] as unknown[];
-        else if (!Array.isArray(root['statements']) && Object.values(root).some((value) => Array.isArray(value))) {
-          const first = Object.values(root).find((value) => Array.isArray(value));
-          rawStatements = first as unknown[];
-        }
+        // The endpoint returns `{ [pid]: [...] }`; a flat `statements[]` is
+        // accepted too. Statements are always filtered by their own mainsnak
+        // property so an upstream that ignores `?property=` can never leak
+        // another property's statements (L-24).
+        const candidates: unknown[] = Array.isArray(root['statements'])
+          ? root['statements']
+          : Array.isArray(root[pid]) ? root[pid] as unknown[] : [];
+        const rawStatements = candidates.filter((item) => {
+          const entry = asRecord(item);
+          const property = asRecord(entry?.['mainsnak'])?.['property'] ?? entry?.['property'];
+          return typeof property !== 'string' || property === pid;
+        });
         const statements: MappedStatement[] = rawStatements.flatMap((item) => {
           const entry = asRecord(item);
           if (entry === null) return [];
@@ -339,6 +345,8 @@ export function createWikidataHandlers(
             value: snakValue(entry['mainsnak'] ?? entry['value']),
             qualifiers,
             references_count: Array.isArray(entry['references']) ? entry['references'].length : 0,
+            // L-25: `include_references` controls reference output (bounded per statement).
+            ...(input['include_references'] === true ? { references: mapReferences(entry['references']) } : {}),
             value_label: null,
           }];
         }).sort((a, b) => (RANK_ORDER[a.rank] ?? 1) - (RANK_ORDER[b.rank] ?? 1));
@@ -376,7 +384,10 @@ export function createWikidataHandlers(
                 const id = content?.['id'];
                 if (typeof id === 'string' && labels.has(id)) statement.value_label = labels.get(id) ?? null;
               }
-            } catch {
+            } catch (error) {
+              // L-25: cancellation and rate limits are not "optional decoration" failures.
+              if (isCancellation(error, childSignal)) throw error;
+              if (error instanceof SparqlExecutionError && error.code !== 'upstream_unavailable') throw error;
               warnings.push('Optional label decoration failed; statements returned without labels.');
             }
           }
@@ -396,6 +407,18 @@ export function createWikidataHandlers(
     async wikidata_get_sitelinks(raw, signal) {
       return run('wikidata_get_sitelinks', raw, signal, async (input, childSignal) => {
         const qid = String(input['qid']);
+        // Site codes are validated BEFORE any outbound request.
+        const requested = Array.isArray(input['sites']) ? input['sites'] as string[] : null;
+        if (requested !== null) {
+          for (const site of requested) {
+            if (!SITE_CODE_RE.test(site) || !isAllowedSite(site)) {
+              wdError('invalid_site', `Site code '${site}' is not on the Wikimedia allowlist.`, {
+                hint: 'Use an allowlisted Wikimedia site code such as enwiki, dewiki or commonswiki.',
+                details: { site },
+              });
+            }
+          }
+        }
         const response = await wb.get(`/entities/items/${encodeURIComponent(qid)}/sitelinks`, {
           ...(childSignal === undefined ? {} : { signal: childSignal }),
           cacheKey: `${qid}:sitelinks`,
@@ -413,17 +436,6 @@ export function createWikidataHandlers(
         }
         const root = asRecord(response.json) ?? {};
         const rawLinks = asRecord(root['sitelinks']) ?? root;
-        const requested = Array.isArray(input['sites']) ? input['sites'] as string[] : null;
-        if (requested !== null) {
-          for (const site of requested) {
-            if (!SITE_CODE_RE.test(site) || !isAllowedSite(site)) {
-              wdError('invalid_site', `Site code '${site}' is not on the Wikimedia allowlist.`, {
-                hint: 'Use an allowlisted Wikimedia site code such as enwiki, dewiki or commonswiki.',
-                details: { site },
-              });
-            }
-          }
-        }
         const includeBadges = input['include_badges'] === true;
         const limit = Number(input['limit']);
         const sitelinks: JsonRecord = {};
@@ -460,6 +472,12 @@ export function createWikidataHandlers(
         }
         let query: string;
         let normalizedId: string | null = null;
+        // L-25: `language` selects the label/description language of matches. It
+        // is folded into the single main query (no label SERVICE, no extra call).
+        const labelLanguage = typeof input['language'] === 'string' && /^[a-z]{2}[a-z0-9-]*$/.test(String(input['language']))
+          ? String(input['language']) : 'en';
+        const labelClause = ` OPTIONAL { ?item rdfs:label ?itemLabel . FILTER(LANG(?itemLabel) = "${labelLanguage}") }`
+          + ` OPTIONAL { ?item schema:description ?itemDescription . FILTER(LANG(?itemDescription) = "${labelLanguage}") }`;
         let schemeOut: string | null = null;
         let idOut: string | null = null;
         let siteOut: string | null = null;
@@ -481,7 +499,7 @@ export function createWikidataHandlers(
           idOut = String(input['id']);
           query = [
             'PREFIX wdt: <http://www.wikidata.org/prop/direct/>',
-            `SELECT ?item WHERE { ?item wdt:${normalized.property} "${escapeSparqlLiteral(normalized.value)}" . } LIMIT ${Number(input['limit'])}`,
+            `SELECT ?item ?itemLabel ?itemDescription WHERE { ?item wdt:${normalized.property} "${escapeSparqlLiteral(normalized.value)}" .${labelClause} } LIMIT ${Number(input['limit'])}`,
           ].join('\n');
         } else {
           const site = String(input['site']);
@@ -504,7 +522,7 @@ export function createWikidataHandlers(
           const encoded = encodeURIComponent(title.replace(/ /g, '_'));
           query = [
             'PREFIX schema: <http://schema.org/>',
-            `SELECT ?item WHERE { <${base}${encoded}> schema:about ?item . } LIMIT ${Number(input['limit'])}`,
+            `SELECT ?item ?itemLabel ?itemDescription WHERE { <${base}${encoded}> schema:about ?item .${labelClause} } LIMIT ${Number(input['limit'])}`,
           ].join('\n');
         }
         const guard = guardQuery(query, config.wikidataSparql.maxQueryLength, config.wikidataSparql.maxRows, Number(input['limit']));
@@ -580,6 +598,23 @@ function projectAliases(values: Record<string, string[]>, languages: string[]): 
   return result;
 }
 
+/** Bounded reference view: per reference, the property ids and plain snak values (L-25). */
+function mapReferences(value: unknown): Array<{ snaks: Record<string, string[]> }> {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 3).flatMap((item) => {
+    const reference = asRecord(item);
+    const snaks = asRecord(reference?.['snaks']) ?? {};
+    const out: Record<string, string[]> = {};
+    for (const [property, list] of Object.entries(snaks).slice(0, 8)) {
+      out[property] = (Array.isArray(list) ? list : []).slice(0, 3).map((snak) => {
+        const value = snakValue(snak);
+        return typeof value === 'string' ? value : JSON.stringify(value);
+      });
+    }
+    return [{ snaks: out }];
+  });
+}
+
 function labelMap(result: SparqlSuccess): Map<string, string> {
   const labels = new Map<string, string>();
   for (const binding of result.bindings) {
@@ -599,7 +634,13 @@ function bindingsToMatches(result: SparqlSuccess): Array<{ qid: string; label: s
     if (item === undefined) continue;
     const match = /^(?:https?:\/\/www\.wikidata\.org\/entity\/)?(Q[1-9][0-9]{0,9})$/.exec(item.value);
     if (match !== null && match[1] !== undefined) {
-      matches.push({ qid: match[1], label: null, description: null });
+      const label = binding['itemLabel']?.value;
+      const description = binding['itemDescription']?.value;
+      matches.push({
+        qid: match[1],
+        label: typeof label === 'string' && label.length > 0 ? label : null,
+        description: typeof description === 'string' && description.length > 0 ? description : null,
+      });
     }
   }
   matches.sort((a, b) => a.qid.localeCompare(b.qid));

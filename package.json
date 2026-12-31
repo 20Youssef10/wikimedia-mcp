@@ -1,7 +1,13 @@
 {
   "name": "wikimedia-mcp",
   "version": "3.0.0",
-  "description": "Unified Wikimedia MCP server — read-only Phases 1+2+3, MCP 2026-07-28",
+  "description": "Unified Wikimedia MCP server — 23 read-only tools plus 5 fail-closed write tools, MCP 2026-07-28",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/20Youssef10/wikimedia-mcp.git"
+  },
+  "homepage": "https://github.com/20Youssef10/wikimedia-mcp#readme",
   "type": "module",
   "engines": {
     "node": ">=22"

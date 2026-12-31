@@ -217,3 +217,23 @@ export function allowedHostsFromResolver(): readonly string[] {
   hosts.add('wikipedia.org');
   return [...hosts];
 }
+
+/** Hosts that may legitimately appear in URLs returned by upstream responses. */
+const UPSTREAM_URL_HOSTS: readonly string[] = [
+  ...allowedHostsFromResolver(), 'upload.wikimedia.org', 'commons.wikimedia.org',
+];
+
+/**
+ * M-25: is this an https URL on a Wikimedia host this server could itself have
+ * resolved? Upstream-returned URLs are only ever surfaced after this check;
+ * anything else is replaced by a URL rebuilt from the allowlisted target.
+ * `target` (when given) additionally admits its own host.
+ */
+export function isAllowedWikiUrl(value: unknown, target?: Pick<ResolveResult, 'host'>): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 4096) return false;
+  let url: URL;
+  try { url = new URL(value); } catch { return false; }
+  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return false;
+  if (target !== undefined && url.hostname === target.host) return true;
+  return UPSTREAM_URL_HOSTS.some((allowed) => url.hostname === allowed || url.hostname.endsWith(`.${allowed}`));
+}

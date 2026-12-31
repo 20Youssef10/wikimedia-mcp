@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import type { CacheHint } from '@modelcontextprotocol/server';
-import type { CacheTier } from '../types.js';
 
 /** The six cacheable result operations defined by report 09 §3.3 / AC-08. */
 export const CACHEABLE_OPERATIONS = [
@@ -26,10 +25,6 @@ export const cacheHints: Partial<Record<CacheableOperation, CacheHint>> = {
   'resources/read': { ttlMs: CACHE_TTL_MS, cacheScope: 'public' },
 };
 
-export function isCacheableOperation(method: string): method is CacheableOperation {
-  return (CACHEABLE_OPERATIONS as readonly string[]).includes(method);
-}
-
 /** `tools/call` results must never carry ttlMs/cacheScope (AC-09). */
 export function assertNoCacheFields(result: Record<string, unknown>): boolean {
   return !('ttlMs' in result) && !('cacheScope' in result);
@@ -38,9 +33,6 @@ export function assertNoCacheFields(result: Record<string, unknown>): boolean {
 /* -------------------------------------------------------------------------- */
 /* WP13 — tiered caching (additive)                                            */
 /* -------------------------------------------------------------------------- */
-
-/** Closed set of cache tiers; mirrors `CacheTier` in `src/types.ts`. */
-export const CACHE_TIERS = ['metadata', 'content'] as const satisfies readonly CacheTier[];
 
 /**
  * Upper bound for a content-cache TTL. Derived from the existing public cache
@@ -93,6 +85,8 @@ export function contentCacheKey(
     .update(extra)
     .digest('hex');
 }
+
+import type { CacheTier } from '../types.js';
 
 /** Additive output field helper; never removes or renames an existing field. */
 export function withCacheTier<T extends Record<string, unknown>>(payload: T, tier: CacheTier): T & { cache_tier: CacheTier } {

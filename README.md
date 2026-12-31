@@ -1,6 +1,6 @@
 # Wikimedia MCP
 
-A TypeScript implementation of the frozen Phase 1 contract (`research/09-implementation-contract.md`,
+A TypeScript implementation of the frozen Phase 1 contract (`research/09-implementation-contract.md`),
 v1.0.1), the frozen Phase 2 Group B contract (`research/10-phase2-contract.md`, v2.0.0)
 and the frozen Phase 3 Group C/F contract (`research/11-phase3-contract.md`, v3.0.0),
 targeting **MCP 2026-07-28** (stateless, `server/discover`, per-request `_meta`,
@@ -41,7 +41,8 @@ repository root:
 ```bash
 npm ci                          # install from the committed lockfile
 npm run build                   # compile TypeScript to dist/
-READ_ONLY_PROFILE=1 npm test    # fixture-only suite; no live network calls
+npm test                        # fixture-only suite in the default 28-tool profile; no live network calls
+READ_ONLY_PROFILE=1 npm test    # the same suite in the 23-tool read-only profile
 ```
 
 Run over **stdio** (the default transport):
@@ -66,12 +67,19 @@ for host snippets.
 
 - **28 tools** in the default catalogue: 23 read-only + 5 write tools.
 - **MCP 2026-07-28** only (stateless, `server/discover`, per-request `_meta`).
-- Verification green: **498 passed / 5 skipped** (`npm test`), plus independent
-  QA smoke checks **16/16**, **10/10** and **9/9**.
+- Verification: `npm test` is green in both profiles (see [Verification](#verification) for the
+  recorded counts). CI (`.github/workflows/ci.yml`) runs typecheck, lint, build, tests in both
+  profiles, the SDK check, the catalogue/read-only assertions and the `TOOLS.md` drift gate on
+  Node 22 and 24.
 - The five write tools are **registered but fail closed** — with no OAuth/CIMD
-  configuration they return `authentication_required`/`invalid_issuer` and G8
-  blocks real uploads (`licence_not_signed_off`). Named human sign-off for G1/G8
-  is still pending, and no real wiki write is performed in any test or harness.
+  configuration they return `authentication_required`; a configured deployment
+  additionally requires a genuinely signed gate record, a signed upload ToU
+  record, and two approver-signed tokens for every high-impact write. Named
+  human sign-off for G1/G8 is still pending, and no real wiki write is performed
+  in any test or harness.
+- `get_related_pages` depends on Wikimedia's `page/related` REST endpoint, which
+  currently answers HTTP 403; the tool returns `upstream_unavailable` rather than
+  an empty result. Use `search` or `get_summary` instead.
 
 ## Repository layout
 
@@ -188,16 +196,17 @@ non-browser hosts keep working) are provided for the HTTP transport:
 | `MCP_REQUIRE_CSRF` | `false` | A state-changing call (a `tools/call` to a deny-listed write tool) requires a valid `Mcp-Csrf-Token` request header; a fresh signed token is returned in `MCP-CSRF-Token` on each response (double-submit pattern). Boot fails unless `MCP_CSRF_SECRET` is at least 16 characters. |
 
 > **Mandatory for write enablement:** both flags **MUST be `true`** for any
-> future write-enabled deployment, alongside the remaining report 08 gates
-> (G1–G12). Today they are off because this server is **read-only** — no write
-> tool and no write credential exists. The CSRF mechanism is shipped and tested
-> with a test-only harness (never registered in production); it does not itself
-> enable writing. See `research/14-read-only-signoff.md`.
+> configured write deployment; `loadWriteConfig` refuses to load otherwise. They
+> are off by default so local, non-browser read-only hosts keep working. The
+> write tools are registered in the default catalogue but fail closed until the
+> full signed write configuration is supplied. See `research/14-read-only-signoff.md`.
 
 ### Configuration
 
 All keys from contract §2.6 are Zod-validated at boot; invalid values terminate
-startup. See [`.env.example`](./.env.example) for the full list and defaults.
+startup. See [`.env.example`](./.env.example) for the full list and defaults,
+including the read-only profile switch, the write-profile keys and the optional
+cursor-signing key.
 Notable limits: `CONCURRENCY_LIMIT ≤ 3`, `HTTP_TIMEOUT_MS`, `RETRY_MAX_ATTEMPTS`,
 `RETRY_AFTER_FALLBACK_MS` (≥5 s when upstream omits `Retry-After`),
 `MAX_RESULT_BYTES`. WDQS (`WIKIDATA_SPARQL_*`) and Attribution
@@ -421,9 +430,9 @@ in isolation.
 `vitest.config.ts` caps concurrency at `maxWorkers: 4` / `minWorkers: 1` and
 raises `testTimeout`/`hookTimeout` to 45 s (a ceiling for occasional GC and
 scheduler pauses, not a relaxation of any assertion). No tests are skipped or
-weakened. Verified with three consecutive full `npm test` runs at this
-revision: 32 files passed / 1 skipped and 278 tests passed / 5 skipped each
-time (durations 43.7 s, 45.9 s, 40.7 s), with no `TestTimeoutError`.
+weakened. The recorded counts for this revision are kept in
+`src/cli/gate-status.ts` (`FROZEN_BASELINE.fixture_tests`) and printed by
+`npm run gate:status`; the live gate is opt-in (`WMCP_LIVE=1 npx vitest run tests/live`).
 
 ## Security notes
 
@@ -451,7 +460,20 @@ time (durations 43.7 s, 45.9 s, 40.7 s), with no `TestTimeoutError`.
 
 The five write tools (`edit_page`, `protect_page`, `move_page`, `delete_page`, `upload_file`) are **registered in the default 28-tool catalogue** following the explicit Product Owner instruction "enable all tools" on 2026-11-21. This is recorded honestly in `write-security/signoff.md`: **independent named signatures from Security Architect, Backend Lead and Product Owner were NOT obtained**, and G8 Legal/Compliance sign-off remains pending. Every technical control remains active — OAuth issuer/scope validation, signed single-use MRTR confirmation, scoped capability tokens, blast-radius limits, kill switch with jti deny-list, HMAC hash-chain audit, dry-run diff, two-person approval, CSRF/Origin enforcement and token redaction. No control was disabled or auto-confirmed to achieve registration.
 
-With no OAuth/CIMD configuration supplied, write calls fail closed (`authentication_required`/`invalid_issuer`) and G8 leaves real uploads blocked (`licence_not_signed_off`). `READ_ONLY_PROFILE=1` restores the 23-tool read-only catalogue. Verification uses the fixture harness only; no real wiki write is performed.
+With no OAuth/CIMD configuration supplied, write calls fail closed (`authentication_required`); a configured deployment must additionally present a genuinely signed `write-security/signoff.md` (boot refuses the shipped, explicitly unsigned record), a `Signature:` line in `write-security/upload-tou-checklist.md` matching `MCP_UPLOAD_TOU_SIGNED_BY`, and a secret for every configured approver in `MCP_WRITE_APPROVER_SECRETS`. `READ_ONLY_PROFILE=1` restores the 23-tool read-only catalogue. Verification uses the fixture harness only; no real wiki write is performed.
+
+### Two-person approval (G11)
+
+Approvals are **signed tokens**, not identities a caller can assert. Each configured approver holds their own secret in `MCP_WRITE_APPROVER_SECRETS` (`approverId=secret`) out of band — the editing client never does. The flow is:
+
+1. The caller requests a preview and receives a `requestState`.
+2. The caller shows the preview (diff, target, summary) to two approvers outside the MCP transcript.
+3. Each approver mints a token bound to that exact preview on their own host:
+   `MCP_WRITE_APPROVER_SECRETS=alice=<alice-secret> wmcp approve --approver alice --state '<requestState>'`
+   (`node scripts/wmcp.mjs approve …` after `npm run build`).
+4. The caller confirms the call and passes both tokens in the request `_meta` (`_meta["io.wikimedia-mcp/approvals"]`), never as tool arguments.
+
+The server verifies every token under the secret of the approver named inside it, requires two distinct approvers (neither the requester), and rejects tokens that are expired, forged, replayed for another preview, or minted by one approver twice. Audit records store only hashes of the approver id and of the token.
 
 See `write-security/{signoff,rollback-runbooks,two-person-approval-runbook,upload-tou-checklist,incident-revocation-drill}.md` and `research/17-threat-model-rereview.md`.
 
@@ -464,14 +486,19 @@ catalogue at 28, and never sign or fabricate a human decision.
 npm run build
 npm run gate:status                       # prints G1–G12, evidence paths, residual risks
 npm run gate:status -- --require-signed   # informational default; non-zero while gates unsigned
+npm run gate:status -- --skip-tests        # fast report; fixture counts left "not measured"
 npm run wmcp -- gate record --role "Security Architect" \
   --decision APPROVE_WITH_CONDITIONS --evidence sha256:<64hex> --gate G6
 npm run rollback:harness -- --project testwiki --tool edit_page --dry-run
 ```
 
-- `gate:status` prints one row per gate and writes the frozen baseline to `reports/gate-status.json`
+- `gate:status` prints one row per gate and writes the report to `reports/gate-status.json`
   (pretty, newline-terminated JSON). G1 and G8 are shown as `UNSIGNED`; a gate with a recorded
-  decision is shown as `RECORDED (not signed)`, never `SIGNED`.
+  decision is shown as `RECORDED (not signed)`, never `SIGNED`. The fixture-test counts in the
+  baseline are **measured**: the command runs the fixture suite through vitest's JSON reporter
+  (about a minute); pass `--skip-tests` for a fast report that leaves them "not measured". The
+  external QA and nightly load figures earlier revisions quoted are reported as "not evidenced in
+  this repository", because the scripts and report files they came from were never committed.
 - `gate record` appends a tamper-evident decision chain under `write-security/records/`. **It
   records decisions; it does not sign.** No personal name, signature or legal approval is
   produced, and recorded decisions never satisfy the boot-time `MCP_WRITE_GATES_SIGNED` rule.
@@ -545,6 +572,17 @@ nightly gate's own calls are self-tests and are deliberately excluded. No
 catalogue remains 28 tools. A genuine trigger must be re-measured before WP7 or
 WP8 may start.
 
+## Identifiers used in this README
+
+| Prefix | Meaning |
+|---|---|
+| `AC-nnn` | Acceptance criterion number in a frozen `research/` contract; each is asserted by a test. |
+| `G1`–`G12` | Security gates from `research/14-read-only-signoff.md`; `npm run gate:status` lists their status (all currently unsigned). |
+| `M1`–`M6`, `B-M3`, `G5-M3`, `CF-M3` | Live-gate metrics (success rate, single-call rate, p95 latency, 429 count, provenance coverage, actionable-error coverage). |
+| `T-nn`, `SR-n` | Threat and security-requirement ids from `research/08-threat-model.md`. |
+| `TC-X-nnn` | Test-corpus case ids in `research/test-corpus.json`. |
+| `WP1`–`WP19` | Work packages from `research/19-enhancement-implementation-plan.md`. |
+
 ## Known limitations / deviations
 
 - WP6 session-level signals (single-call resolution and the search-session diff
@@ -574,7 +612,7 @@ WP8 may start.
   (`compare_revisions`, `get_category_members`, `liftwing_predict`, all writes)
   remain out of scope. The two requested Group G tools (`geo_search`,
   `get_tables`) are implemented in Phase 5; the Group D bounded
-  `get_recent_changes` tool is implemented per contract 15 v6.0.0 (Action API
+  `get_recent_changes` tool is implemented per contract 15 v6.1.0 (Action API
   polling only — the internal EventStreams consumer was dropped by the
   2026-11-21 spike report 12). Group B fixtures and AC-33…AC-59, Group C/F
   fixtures and AC-60…AC-94 (except nightly live AC-71/72/92), the Phase 5
@@ -582,12 +620,12 @@ WP8 may start.
   (TC-D-001…008; corpus 95 → 101) run in the merge gate with zero live network
   calls. The live cases (AC-42/45/59, TC-B-001/003/005/008/030, TC-C-001/002,
   TC-F-001) run nightly with `WMCP_LIVE=1`.
-- The independent `/tmp/opencode/qa-mcp-smoke.mjs` and `qa-mcp-http.mjs` scripts
-  assert *exactly twenty-two* tools (the Phase 1–5 invariant). With Group D and
-  the five write tools registered they report 28: only the tool-count check
-  differs. They are intentionally left unmodified; use `npm run verify:catalogue`
-  for the default profile and `READ_ONLY_PROFILE=1 npm run verify:read-only`
-  for the explicit read-only profile.
+- Independent smoke checks are part of this repository: `npm run smoke` (live
+  `server/discover` + `tools/list` + `get_summary`; exits non-zero on failure),
+  `npm run verify:catalogue` for the default profile and
+  `READ_ONLY_PROFILE=1 npm run verify:read-only` for the explicit read-only
+  profile. Earlier revisions cited QA scripts under `/tmp/opencode`; those were
+  never part of the repository and are no longer referenced.
 - Group C/F keep a separate nightly load profile (`CF-M3` p95 budgets and
   `CF-M4` 429-count == 0). Phase 3 tools do **not** feed the Phase 1 M3/M4 or
   Phase 2 B-M3/B-M4 gates. Phase 5 tools (`geo_search`, `get_tables`) feed only

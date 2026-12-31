@@ -3,6 +3,7 @@ import type { Config } from '../config.js';
 import type { ToolResponse, ToolPayload } from '../types.js';
 import { WikimediaClient } from '../upstream/client.js';
 import { UpstreamError } from '../upstream/retry.js';
+import { isCancellation } from '../protocol/errors.js';
 import type { PacingClock } from '../upstream/pacing.js';
 import { errorToolResult, okToolResult } from '../protocol/result.js';
 import { enforceResultLimit } from '../protocol/limits.js';
@@ -16,7 +17,7 @@ type GroupFHandler = (raw: Record<string, unknown>, signal?: AbortSignal) => Pro
 
 const FORBIDDEN_HOST_KEYS = ['host', 'api_url', 'endpoint', 'base_url', 'url'];
 
-function mapError(name: string, error: unknown): ToolResponse {
+function mapError(name: string, error: unknown, config: Config, signal?: AbortSignal): ToolResponse {
   if (error instanceof MediaToolError) {
     return errorToolResult(error.code, error.message, {
       ...(error.options.retryable === undefined ? {} : { retryable: error.options.retryable }),
@@ -29,7 +30,7 @@ function mapError(name: string, error: unknown): ToolResponse {
     if (error.status === 429) {
       return errorToolResult('rate_limited', 'Upstream rate limit reached after bounded retries.', {
         retryable: true,
-        retryAfterSeconds: Math.ceil((error.retryAfterMs ?? 5000) / 1000),
+        retryAfterSeconds: Math.ceil((error.retryAfterMs ?? config.retryAfterFallbackMs) / 1000),
         details: { tool: name, http_status: 429 },
       });
     }
@@ -37,7 +38,7 @@ function mapError(name: string, error: unknown): ToolResponse {
       retryable: true, details: { tool: name, http_status: error.status },
     });
   }
-  if (error instanceof Error && error.name === 'AbortError') {
+  if (isCancellation(error, signal)) {
     return errorToolResult('timeout', 'The upstream request was cancelled or timed out. Retry the call.', {
       retryable: true, details: { tool: name },
     });
@@ -76,7 +77,7 @@ export function createMediaHandlers(
     try {
       return okToolResult(enforceResultLimit(await fn(parsed.data, signal), config.maxResultBytes));
     } catch (error) {
-      return mapError(name, error);
+      return mapError(name, error, config, signal);
     }
   }
 

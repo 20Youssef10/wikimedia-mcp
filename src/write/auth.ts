@@ -28,12 +28,16 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** Upper bound on each outbound CIMD/JWKS fetch (L-10: no unbounded auth fetches). */
+export const AUTH_FETCH_TIMEOUT_MS = 15_000;
+
 /** CIMD is fetched only from the configured HTTPS URL; DCR is never attempted. */
 export async function loadCimd(config: WriteConfig, fetchImpl: WriteFetch): Promise<CimdDocument> {
   let response: Response;
   try {
     response = await fetchImpl(config.cimdUrl, {
       headers: { 'User-Agent': 'WikiMCP-Write/1.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(AUTH_FETCH_TIMEOUT_MS),
     });
   } catch {
     throwWrite('invalid_issuer', 'The client metadata document could not be retrieved.');
@@ -59,9 +63,16 @@ export async function loadCimd(config: WriteConfig, fetchImpl: WriteFetch): Prom
 }
 
 /**
- * G2 validation: RFC 9207 `iss` byte-for-byte, aud/exp/nbf, RS256 signature
- * against the CIMD-pinned JWKS, and least-privilege scope. Tokens are never
- * logged, echoed, cached or placed in a URL or error message.
+ * G2 validation: the JWT `iss` claim byte-for-byte (plus the RFC 9207
+ * `tokenEndpointIss` when the caller obtained the token through a token-endpoint
+ * exchange), aud/exp/nbf, RS256 signature against the CIMD-pinned JWKS, and
+ * least-privilege scope. Tokens are never logged, echoed, cached or placed in a
+ * URL or error message.
+ *
+ * The server receives bearer tokens directly from the client, so it does not
+ * perform a token-endpoint exchange itself and cannot observe RFC 9207 on that
+ * path; the signed `iss` claim is therefore the authoritative issuer binding.
+ * `tokenEndpointIss` is an additional check for deployments that do exchange.
  */
 export async function validateAccessToken(
   rawToken: string,
@@ -74,10 +85,15 @@ export async function validateAccessToken(
   if (config.issuer.length === 0 || config.cimdUrl.length === 0 || config.scopes.length === 0) {
     throwWrite('authentication_required', 'No write issuer is configured; no write was attempted.');
   }
+  // M-10: the deployment's scope allowlist is enforced per tool, not merely
+  // against the token's own claims.
+  if (!config.scopes.includes(requiredScope)) {
+    throwWrite('insufficient_scope', `This deployment does not grant the ${requiredScope} scope; no write was attempted.`);
+  }
   const cimd = await loadCimd(config, fetchImpl);
 
-  if (tokenEndpointIss === undefined || tokenEndpointIss !== config.issuer) {
-    throwWrite('invalid_issuer', 'The token response has a missing or mismatched RFC 9207 issuer.');
+  if (tokenEndpointIss !== undefined && tokenEndpointIss !== config.issuer) {
+    throwWrite('invalid_issuer', 'The token response has a mismatched RFC 9207 issuer.');
   }
   const parts = rawToken.split('.');
   if (parts.length !== 3) throwWrite('authentication_required', 'A valid bearer token is required.');
@@ -109,7 +125,10 @@ export async function validateAccessToken(
 
   let jwksResponse: Response;
   try {
-    jwksResponse = await fetchImpl(cimd.jwks_uri, { headers: { Accept: 'application/json' } });
+    jwksResponse = await fetchImpl(cimd.jwks_uri, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(AUTH_FETCH_TIMEOUT_MS),
+    });
   } catch {
     throwWrite('invalid_issuer', 'The signing keys could not be retrieved.');
   }

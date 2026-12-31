@@ -527,7 +527,7 @@ Bounded, read-only recent-change feed via MediaWiki Action API list=recentchange
 
 ## `edit_page`
 
-Replace the full wikitext of one allowlisted page after an exact-diff confirmation. Requires a valid write token, a summary and a signed single-use confirmation. Supports dry-run. Gated off by default.
+Replace the full wikitext of one allowlisted page after an exact-diff confirmation. Requires a valid write token, a summary and a signed single-use confirmation. Supports dry-run. Fails closed until the deployment supplies a signed write configuration.
 
 **Gated write tool** — never auto-confirmed; all write controls remain active.
 
@@ -553,7 +553,7 @@ Replace the full wikitext of one allowlisted page after an exact-diff confirmati
 
 ## `protect_page`
 
-Change one page's protection levels after an exact-preview confirmation and two distinct approvals; prior levels are captured for rollback. Gated off by default.
+Change one page's protection levels after an exact-preview confirmation and two distinct approvals; prior levels are captured for rollback. Fails closed until the deployment supplies a signed write configuration.
 
 **Gated write tool** — never auto-confirmed; all write controls remain active.
 
@@ -578,7 +578,7 @@ Change one page's protection levels after an exact-preview confirmation and two 
 
 ## `move_page`
 
-Move one allowlisted page after an exact-preview confirmation and two distinct approvals; redirects and talk-page effects are explicit. Gated off by default.
+Move one allowlisted page after an exact-preview confirmation and two distinct approvals; redirects and talk-page effects are explicit. Fails closed until the deployment supplies a signed write configuration.
 
 **Gated write tool** — never auto-confirmed; all write controls remain active.
 
@@ -605,7 +605,7 @@ Move one allowlisted page after an exact-preview confirmation and two distinct a
 
 ## `delete_page`
 
-Delete one page after a base-revision-checked, reason-bearing confirmation and two distinct approvals; rollback is a recorded undelete. Gated off by default.
+Delete one page after a base-revision-checked, reason-bearing confirmation and two distinct approvals; rollback is a recorded undelete. Fails closed until the deployment supplies a signed write configuration.
 
 **Gated write tool** — never auto-confirmed; all write controls remain active.
 
@@ -629,7 +629,7 @@ Delete one page after a base-revision-checked, reason-bearing confirmation and t
 
 ## `upload_file`
 
-Upload one small, MIME-checked media file after an exact-preview confirmation, two distinct approvals and a signed licence/ToU sign-off. Gated off by default.
+Upload one small, MIME-checked media file after an exact-preview confirmation, two distinct approvals and a signed licence/ToU sign-off. Fails closed until the deployment supplies a signed write configuration.
 
 **Gated write tool** — never auto-confirmed; all write controls remain active.
 

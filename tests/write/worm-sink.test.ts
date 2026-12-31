@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AuditStore, type AuditEventInput } from '../../src/write/audit.js';
@@ -18,11 +19,11 @@ const BASE: AuditEventInput = {
 };
 
 let dir: string;
-beforeEach(() => { dir = mkdtempSync('/tmp/opencode/wmcp-worm-sink-'); });
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'wmcp-worm-sink-')); });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 function storeWith(sink: AnchorSink, config = testWriteConfig()): AuditStore {
-  const store = new AuditStore(config, () => Date.parse('2026-11-21T12:00:00Z'), () => {}, sink);
+  const store = new AuditStore(config, () => Date.parse('2026-11-21T12:00:00Z'), sink);
   store.append(BASE);
   store.append({ ...BASE, correlation_id: 'r2' });
   return store;
@@ -95,16 +96,29 @@ describe('WP3 — WORM anchoring adapter', () => {
     expect(() => broken.export()).toThrow(/chain broken|refusing to export/);
     expect(() => broken.anchorDaily()).toThrow(/chain broken/);
 
+    // Records appended after an anchor are un-anchored, not an error (M-7):
+    // export succeeds and the next anchor re-anchors the new head.
     const advanced = storeWith(createAnchorSink('local-noop'));
-    advanced.anchorDaily();
-    advanced.append(BASE); // head moved past the last anchor
-    expect(() => advanced.export()).toThrow(/head mismatch/);
+    const first = advanced.anchorDaily()!;
+    advanced.append(BASE);
+    expect(advanced.export().events).toHaveLength(3);
+    const second = advanced.anchorDaily()!;
+    expect(second.head).not.toBe(first.head);
+    expect(second.date).toBe(first.date);
+    expect(advanced.anchorDaily()).toBeNull(); // nothing new since the last anchor
+
+    // Truncation behind an anchor is still refused.
+    const truncated = storeWith(createAnchorSink('local-noop'));
+    truncated.anchorDaily();
+    truncated.mutable.pop();
+    expect(() => truncated.export()).toThrow(/chain broken|head mismatch|refusing to export/);
   });
 
   it('default behaviour stays in-process with a no-op sink and a memory identifier', () => {
     const config = testWriteConfig();
     expect(sinkKindFromConfig(config.auditSink)).toBe('local-noop');
     expect(sinkKindFromConfig('s3-object-lock')).toBe('s3-object-lock');
+    expect(sinkKindFromConfig('typo')).toBeNull();
     const store = new AuditStore(config);
     store.append(BASE);
     expect(store.anchorDaily()).not.toBeNull();

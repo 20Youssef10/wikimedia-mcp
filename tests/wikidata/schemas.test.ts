@@ -61,7 +61,7 @@ describe('AC-34 / AC-58 — annotations and tool-list parity', () => {
   it('all six tools carry read-only, non-destructive, open-world, idempotent annotations', async () => {
     const { body } = await client.request('tools/list', {}, 201);
     const tools = (body['result'] as Record<string, unknown>)['tools'] as Array<Record<string, unknown>>;
-    const group = tools.filter((tool) => GROUP_B.includes(String(tool['name'])));
+    const group = tools.filter((tool) => (GROUP_B as readonly string[]).includes(String(tool['name'])));
     expect(group).toHaveLength(6);
     for (const tool of group) {
       expect(tool['annotations']).toMatchObject({

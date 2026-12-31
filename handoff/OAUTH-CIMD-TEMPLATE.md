@@ -39,7 +39,7 @@
 
 ### 1.3 Blast-radius / audit / approval block
 
-`MCP_WRITE_ALLOWED_PROJECTS` (this build accepts only `testwiki`), `MCP_WRITE_ALLOWED_NAMESPACES` (0–15), `MCP_WRITE_MAX_EDITS_PER_SESSION` (default 5), `MCP_WRITE_MAX_WRITES_PER_HOUR` (default 30), `MCP_WRITE_MAX_BYTES_PER_EDIT` (default 65536), `MCP_WRITE_UPLOAD_MAX_BYTES` (default 20971520), `MCP_WRITE_UPLOAD_MIME_ALLOWLIST` (default `image/png,image/jpeg,image/gif`), `MCP_WRITE_AUDIT_SINK`, `MCP_WRITE_AUDIT_HMAC_SECRET` (>= 32 chars), `MCP_WRITE_AUDIT_RETENTION_DAYS` (>= 365), `MCP_WRITE_TWO_PERSON_APPROVAL` (default true), `MCP_WRITE_APPROVER_IDS` (>= 2 distinct ids), `MCP_WRITE_CANARIES_REQUIRED` (default true), `MCP_UPLOAD_TOU_SIGNED_BY` (required at boot but **not** a substitute for a signed G8 record).
+`MCP_WRITE_ALLOWED_PROJECTS` (this build accepts only `testwiki`), `MCP_WRITE_ALLOWED_NAMESPACES` (0–15), `MCP_WRITE_MAX_EDITS_PER_SESSION` (default 5), `MCP_WRITE_MAX_WRITES_PER_HOUR` (default 30), `MCP_WRITE_MAX_BYTES_PER_EDIT` (default 65536), `MCP_WRITE_UPLOAD_MAX_BYTES` (default 20971520), `MCP_WRITE_UPLOAD_MIME_ALLOWLIST` (default `image/png,image/jpeg,image/gif`), `MCP_WRITE_AUDIT_SINK`, `MCP_WRITE_AUDIT_HMAC_SECRET` (>= 32 chars), `MCP_WRITE_AUDIT_RETENTION_DAYS` (>= 365), `MCP_WRITE_TWO_PERSON_APPROVAL` (default true), `MCP_WRITE_APPROVER_IDS` (>= 2 distinct ids), `MCP_WRITE_APPROVER_SECRETS` (`approverId=secret` pairs, >= 16 chars each, one per approver), `MCP_WRITE_APPROVAL_TTL_SECONDS` (default 900, max 900), `MCP_UPLOAD_TOU_SIGNED_BY` (required at boot and must match a `Signature:` line in `write-security/upload-tou-checklist.md`).
 
 ---
 
@@ -166,11 +166,11 @@ MCP_WRITE_AUDIT_HMAC_SECRET=PLACEHOLDER_AUDIT_HMAC_SECRET_REPLACE_FROM_VAULT_001
 MCP_WRITE_AUDIT_RETENTION_DAYS=365
 MCP_WRITE_TWO_PERSON_APPROVAL=true
 MCP_WRITE_APPROVER_IDS=PLACEHOLDER_APPROVER_ID_1,PLACEHOLDER_APPROVER_ID_2
-MCP_WRITE_CANARIES_REQUIRED=true
+MCP_WRITE_APPROVER_SECRETS=PLACEHOLDER_APPROVER_ID_1=PLACEHOLDER_SECRET_1,PLACEHOLDER_APPROVER_ID_2=PLACEHOLDER_SECRET_2
 MCP_UPLOAD_TOU_SIGNED_BY=PLACEHOLDER_NAME__ROLE__DATE__DO_NOT_USE_WITHOUT_REAL_G8_SIGNATURE
 ```
 
-**Important:** `MCP_UPLOAD_TOU_SIGNED_BY` must be left unset unless a genuine, dated human G8 record exists. Setting a placeholder to bypass the boot requirement is a policy violation; real upload execution must stay failed closed with `licence_not_signed_off`.
+**Important:** `MCP_UPLOAD_TOU_SIGNED_BY` must be left unset unless a genuine, dated human G8 record exists, and the same name must appear on a `Signature:` line in `write-security/upload-tou-checklist.md`; boot fails otherwise. Setting a placeholder to bypass the boot requirement is a policy violation; real upload execution must stay failed closed with `licence_not_signed_off`.
 
 ---
 

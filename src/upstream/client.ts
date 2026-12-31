@@ -5,8 +5,9 @@ import { ConcurrencyLimiter } from './limiter.js';
 import { UpstreamError, parseRetryAfter, withRetry, type RetryOutcome } from './retry.js';
 import { isRecord } from '../protocol/meta.js';
 import { PolitenessTelemetry, type PolitenessSnapshot } from '../observability/politeness.js';
-import { CONTENT_CACHE_MAX_TTL_MS, cacheControlMaxAgeMs, contentCacheKey } from '../protocol/caching.js';
+import { cacheControlMaxAgeMs, contentCacheKey } from '../protocol/caching.js';
 import type { CacheTier } from '../types.js';
+import { BoundedCache } from './bounded-cache.js';
 
 export type FetchLike = (
   url: string,
@@ -33,10 +34,13 @@ type ContentCacheEntry = {
   json: unknown;
   text: string;
   etag: string | null;
+  /** Freshness lifetime advertised by upstream, used to refresh the window on a 304. */
   ttlMs: number;
-  expiresAt: number;
-  fetchedAt: number;
 };
+
+/** Upper bounds for the in-process caches (M-22); least-recently-used entries are evicted. */
+export const METADATA_CACHE_MAX_ENTRIES = 1_000;
+export const CONTENT_CACHE_MAX_ENTRIES = 500;
 
 /**
  * Upper bound on how long a coalesced waiter may wait on a shared upstream
@@ -135,9 +139,9 @@ export class WikimediaClient {
   /** WP16/17/18 — per-client counters, isolated from other tenants/tests. */
   readonly politeness = new PolitenessTelemetry();
   private readonly dispatcher: Agent;
-  private readonly cache = new Map<string, CacheEntry>();
+  private readonly cache = new BoundedCache<string, CacheEntry>({ maxEntries: METADATA_CACHE_MAX_ENTRIES });
   /** WP13 — separate content tier; the metadata cache above is untouched. */
-  private readonly contentCache = new Map<string, ContentCacheEntry>();
+  private readonly contentCache = new BoundedCache<string, ContentCacheEntry>({ maxEntries: CONTENT_CACHE_MAX_ENTRIES });
   private contentCacheHits = 0;
   private readonly inFlight = new Map<string, InFlightEntry>();
   private readonly fetchImpl: FetchLike;
@@ -359,9 +363,12 @@ export class WikimediaClient {
           throw error;
         }
 
-        const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), this.config.retryAfterFallbackMs);
+        const retryAfterHeader = response.headers.get('retry-after');
+        const retryAfterMs = parseRetryAfter(retryAfterHeader, this.config.retryAfterFallbackMs);
         const text = await response.text();
-        this.politeness.recordUpstreamCall(label, response.status, retryAfterMs);
+        // M-19: `observed`/`honored` count only responses that really carried Retry-After;
+        // the configured fallback is not an observation.
+        this.politeness.recordUpstreamCall(label, response.status, retryAfterHeader === null ? null : retryAfterMs);
         if (response.status === 429) {
           this.total429 += 1;
           if (this.limiter.reduce('429')) this.politeness.recordConcurrencyReduction();
@@ -413,7 +420,6 @@ export class WikimediaClient {
     } = {},
   ): Promise<UpstreamResponse> {
     const key = contentCacheKey(url, options);
-    const now = Date.now();
     const entry = this.contentCache.get(key);
     const extraHeaders = options.headers ?? {};
     // A conditional request is only ever sent when we hold a matching ETag.
@@ -432,11 +438,9 @@ export class WikimediaClient {
 
     if (response.status === 304 && entry !== undefined && sentConditional) {
       this.contentCacheHits += 1;
-      // Upstream confirmed the representation is current. Refresh only the
-      // freshness window; the cached body is returned unchanged.
-      const refresh = cacheControlMaxAgeMs(headerOf(response.headers, 'cache-control')) ?? entry.ttlMs;
-      entry.fetchedAt = now;
-      entry.expiresAt = now + Math.min(refresh, CONTENT_CACHE_MAX_TTL_MS);
+      // Upstream confirmed the representation is current; the cached body is
+      // returned unchanged. A 304 carries no freshness information, so the
+      // window keeps the lifetime learned from the original 200.
       return {
         ...response,
         status: 200,
@@ -451,14 +455,7 @@ export class WikimediaClient {
       const maxAgeMs = cacheControlMaxAgeMs(headerOf(response.headers, 'cache-control'));
       if (maxAgeMs !== null) {
         const etag = headerOf(response.headers, 'etag');
-        this.contentCache.set(key, {
-          json: response.json,
-          text: response.text,
-          etag,
-          ttlMs: maxAgeMs,
-          expiresAt: now + maxAgeMs,
-          fetchedAt: now,
-        });
+        this.contentCache.set(key, { json: response.json, text: response.text, etag, ttlMs: maxAgeMs });
         return { ...response, cache_tier: 'content' };
       }
       // A 200 without a usable freshness lifetime invalidates any stale entry.
@@ -473,19 +470,23 @@ export class WikimediaClient {
 
   /** Cached siteinfo/rightsinfo/metadata getter with a strict TTL. */
   async cached<T>(key: string, loader: () => Promise<T>, ttlMs = this.config.metadataCacheTtlMs): Promise<T> {
-    const now = Date.now();
     const entry = this.cache.get(key);
-    if (entry !== undefined && entry.expiresAt > now) {
+    if (entry !== undefined) {
       this.politeness.recordCacheHit();
       return entry.value as T;
     }
     this.politeness.recordCacheMiss();
+    // Concurrent misses on one key are already served by a single upstream
+    // read: `getJson` coalesces identical in-flight requests (WP18).
     const value = await loader();
-    this.cache.set(key, { value, expiresAt: now + ttlMs });
+    // The TTL starts when the value arrived, not when the load began (L-9).
+    this.cache.set(key, { value, expiresAt: Date.now() + ttlMs }, ttlMs);
     return value;
   }
 
   get cacheSize(): number { return this.cache.size; }
+  /** M-22 — entries evicted from the bounded caches so far. */
+  get cacheEvictions(): number { return this.cache.evictedCount + this.contentCache.evictedCount; }
 
   close(): void {
     this.dispatcher.destroy();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { checkOrigin, checkHost } from '../../src/protocol/headers.js';
-import { parseRequestMeta, MetaError, SUPPORTED_PROTOCOL_VERSION } from '../../src/protocol/meta.js';
+import { PROTOCOL_VERSION_META_KEY, SUPPORTED_PROTOCOL_VERSION } from '../../src/protocol/meta.js';
 
 /**
  * Routing-header/body validation (AC-03/AC-04/AC-11/AC-15/AC-16/AC-17) is
@@ -33,15 +33,9 @@ describe('HTTP boundary checks and _meta (AC-03/AC-04/AC-11/AC-18/AC-19)', () =>
   });
 
   it('requires a string protocolVersion and a clientCapabilities object (AC-03/AC-04)', () => {
-    const valid = {
-      _meta: {
-        'io.modelcontextprotocol/protocolVersion': SUPPORTED_PROTOCOL_VERSION,
-        'io.modelcontextprotocol/clientCapabilities': {},
-      },
-    };
-    expect(parseRequestMeta(valid).protocolVersion).toBe('2026-07-28');
-    expect(() => parseRequestMeta({})).toThrow(MetaError);
-    expect(() => parseRequestMeta({ _meta: { 'io.modelcontextprotocol/protocolVersion': 123 } })).toThrow(MetaError);
-    expect(() => parseRequestMeta({ _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } })).toThrow(MetaError);
+    // The SDK validates the _meta envelope on the wire (AC-03/AC-04 in tests/contract);
+    // the server only needs the key names and the supported version.
+    expect(SUPPORTED_PROTOCOL_VERSION).toBe('2026-07-28');
+    expect(PROTOCOL_VERSION_META_KEY).toBe('io.modelcontextprotocol/protocolVersion');
   });
 });

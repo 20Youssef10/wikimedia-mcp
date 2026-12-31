@@ -3,7 +3,8 @@ import type { Config } from '../config.js';
 import type { ToolResponse, ToolPayload } from '../types.js';
 import { WikimediaClient, asRecord } from '../upstream/client.js';
 import { UpstreamError } from '../upstream/retry.js';
-import { createPacedLane, REAL_CLOCK, type PacingClock } from '../upstream/pacing.js';
+import { upstreamFailure, isCancellation } from '../protocol/errors.js';
+import { REAL_CLOCK, sharedPacedLane, type PacingClock } from '../upstream/pacing.js';
 import { errorToolResult, okToolResult } from '../protocol/result.js';
 import { enforceResultLimit } from '../protocol/limits.js';
 import {
@@ -42,7 +43,7 @@ export function createMetricsHandlers(
 ): Record<string, GroupCHandler> {
   const now = options.now ?? (() => Date.now());
   const clock = options.clock ?? REAL_CLOCK;
-  const lane = createPacedLane(
+  const lane = sharedPacedLane(client, 'analytics',
     Math.min(2, config.concurrencyLimit),
     METRICS_RATE_PER_SECOND,
     METRICS_BURST,
@@ -56,6 +57,21 @@ export function createMetricsHandlers(
         retryable: false,
         details: { tool: name, ...error.details },
         ...(Object.keys(error.details).includes('limits') ? { limits: error.details['limits'] as Record<string, unknown> } : {}),
+      });
+    }
+    if (error !== null && typeof error === 'object' && 'toolError' in error) {
+      const failure = (error as { toolError: import('../types.js').ToolError }).toolError;
+      return errorToolResult(failure.code, failure.message, {
+        retryable: failure.retryable,
+        retryAfterSeconds: failure.retry_after_seconds,
+        hint: failure.hint,
+        details: { ...failure.details, tool: name },
+        action: failure.action,
+      });
+    }
+    if (isCancellation(error)) {
+      return errorToolResult('timeout', 'The Analytics request was cancelled or timed out. Retry the call.', {
+        retryable: true, details: { tool: name },
       });
     }
     if (error instanceof AnalyticsProjectError) {
@@ -83,11 +99,6 @@ export function createMetricsHandlers(
       return errorToolResult('upstream_unavailable', 'The Analytics API is temporarily unavailable. Retry shortly.', {
         retryable: error.status >= 500,
         details: { tool: name, http_status: error.status, backend: 'wikimedia-analytics' },
-      });
-    }
-    if (error instanceof Error && error.name === 'AbortError') {
-      return errorToolResult('timeout', 'The Analytics request was cancelled or timed out. Retry the call.', {
-        retryable: true, details: { tool: name },
       });
     }
     return errorToolResult('internal_error', `An internal error occurred in ${name}. Retry with the correlation ID.`, {
@@ -124,10 +135,17 @@ export function createMetricsHandlers(
   }
 
   async function fetchAnalytics(url: string, signal?: AbortSignal) {
-    return client.cached(url, () => lane.run(() => client.getJson(url, {
-      ...(signal === undefined ? {} : { signal }),
-      backend: 'wikimedia-analytics',
-    })), ttl);
+    // H-4: a rejected or failed answer is an error and is never cached; only a
+    // 2xx response enters the metadata cache.
+    return client.cached(url, async () => {
+      const response = await lane.run(() => client.getJson(url, {
+        ...(signal === undefined ? {} : { signal }),
+        backend: 'wikimedia-analytics',
+      }));
+      const failure = upstreamFailure(response.status, response.json, { backend: 'wikimedia-analytics' });
+      if (failure !== null) throw Object.assign(new Error(failure.message), { toolError: failure });
+      return response;
+    }, ttl);
   }
 
   return {

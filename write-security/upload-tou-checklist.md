@@ -12,6 +12,18 @@ This artefact records the checklist required by write contract 16 §2.7 / AC-146
 | 4 | Commons Terms of Use reviewed for the deployment | Compliance owner sign-off | Pending human owner |
 | 5 | No personal data in uploaded file or description | Human review of each upload | Pending per upload |
 | 6 | Per-file licence never replaced by site-wide default | Code inspection (`src/write/handlers.ts`) | Implemented in code |
-| 7 | `MCP_UPLOAD_TOU_SIGNED_BY` names person, role and date | Signed record with name/role/date | **Absent** |
+| 7 | `MCP_UPLOAD_TOU_SIGNED_BY` names a person whose name also appears on a dated `Signature:` line below | Signed record with name, role and date | **Absent** |
 
-`MCP_UPLOAD_TOU_SIGNED_BY` is required at boot when writes are enabled, but a configured string alone does not constitute the human sign-off. Because the signed record does not exist, `upload_file` remains disabled in the write-enabled harness for real execution; only preview/dry-run paths are exercised.
+## Sign-off record
+
+A sign-off is a line in this file that starts with the word `Signature`, followed by a colon and
+then **exactly** the value of `MCP_UPLOAD_TOU_SIGNED_BY` — for a configuration of
+`MCP_UPLOAD_TOU_SIGNED_BY="Jane Doe, Compliance Lead, 2027-01-01"` the line would read
+`Signature: Jane Doe, Compliance Lead, 2027-01-01`. Boot of a configured write profile fails
+unless such a line exists (`hasGenuineUploadSignoff` in `src/write/config.ts`); a configured
+string on its own is not a sign-off. This template deliberately contains no signature line: do not
+add one on behalf of another person, and never set the environment variable to a placeholder.
+
+Because no signed record exists, `upload_file` remains blocked for real execution
+(`licence_not_signed_off`); only preview/dry-run paths are exercised, and they are exercised in
+the fixture harness only.

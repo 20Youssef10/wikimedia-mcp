@@ -38,11 +38,11 @@ export const AUDIT_OUTCOMES = new Set([
 ] as const);
 
 export const WRITE_DESCRIPTIONS: Record<WriteToolName, string> = {
-  edit_page: 'Replace the full wikitext of one allowlisted page after an exact-diff confirmation. Requires a valid write token, a summary and a signed single-use confirmation. Supports dry-run. Gated off by default.',
-  protect_page: 'Change one page\'s protection levels after an exact-preview confirmation and two distinct approvals; prior levels are captured for rollback. Gated off by default.',
-  move_page: 'Move one allowlisted page after an exact-preview confirmation and two distinct approvals; redirects and talk-page effects are explicit. Gated off by default.',
-  delete_page: 'Delete one page after a base-revision-checked, reason-bearing confirmation and two distinct approvals; rollback is a recorded undelete. Gated off by default.',
-  upload_file: 'Upload one small, MIME-checked media file after an exact-preview confirmation, two distinct approvals and a signed licence/ToU sign-off. Gated off by default.',
+  edit_page: 'Replace the full wikitext of one allowlisted page after an exact-diff confirmation. Requires a valid write token, a summary and a signed single-use confirmation. Supports dry-run. Fails closed until the deployment supplies a signed write configuration.',
+  protect_page: 'Change one page\'s protection levels after an exact-preview confirmation and two distinct approvals; prior levels are captured for rollback. Fails closed until the deployment supplies a signed write configuration.',
+  move_page: 'Move one allowlisted page after an exact-preview confirmation and two distinct approvals; redirects and talk-page effects are explicit. Fails closed until the deployment supplies a signed write configuration.',
+  delete_page: 'Delete one page after a base-revision-checked, reason-bearing confirmation and two distinct approvals; rollback is a recorded undelete. Fails closed until the deployment supplies a signed write configuration.',
+  upload_file: 'Upload one small, MIME-checked media file after an exact-preview confirmation, two distinct approvals and a signed licence/ToU sign-off. Fails closed until the deployment supplies a signed write configuration.',
 };
 
 /** Error codes whose recovery text is always non-empty (contract 16 §3.3). */

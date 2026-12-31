@@ -6,7 +6,7 @@
 npm run build && WMCP_LIVE=1 npx vitest run tests/live/live.test.ts
 ```
 
-**Grounding:** `README.md:373-381`, `tests/live/live.test.ts:15-23`, `src/observability/nightly-report.ts`, `reports/nightly-live.json` (sample output), `package.json:11-20`, `vitest.config.ts`.
+**Grounding:** `README.md` §"Verification", `tests/live/live.test.ts` (the `WMCP_LIVE` gate and job list), `src/observability/nightly-report.ts`, `reports/nightly-live.json` (generated sample output; not committed), `package.json` (`scripts`), `vitest.config.ts`.
 
 ---
 
@@ -94,7 +94,7 @@ docker run --rm \
   -v /srv/wmcp/reports:/reports \
   -v /srv/wmcp/nightly.log:/var/log/nightly.log \
   PLACEHOLDER_IMAGE:PLACEHOLDER_TAG \
-  sh -c 'cd /app/wikimedia-mcp && npm run build && npx vitest run tests/live/live.test.ts >> /var/log/nightly.log 2>&1'
+  sh -c 'cd <repository-root> && npm run build && npx vitest run tests/live/live.test.ts >> /var/log/nightly.log 2>&1'
 ```
 
 ### 4.2 Docker Compose service (triggered by cron/systemd on the host)
@@ -103,7 +103,7 @@ docker run --rm \
 services:
   nightly:
     image: PLACEHOLDER_IMAGE:PLACEHOLDER_TAG
-    working_dir: /app/wikimedia-mcp
+    working_dir: <repository-root>
     environment:
       WMCP_LIVE: "1"
       WMCP_NIGHTLY_REPORT_PATH: /reports/nightly-live.json
@@ -138,7 +138,7 @@ spec:
           containers:
             - name: gate
               image: PLACEHOLDER_IMAGE:PLACEHOLDER_TAG
-              workingDir: /app/wikimedia-mcp
+              workingDir: <repository-root>
               env:
                 - { name: WMCP_LIVE, value: "1" }
                 - { name: WMCP_NIGHTLY_REPORT_PATH, value: /reports/nightly-live.json }

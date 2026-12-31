@@ -7,7 +7,7 @@ Security fixes are made on `main`; there are no long-term maintenance branches.
 
 | Version / tag | Status |
 |---|---|
-| Package `3.0.0` on `main` (tag `restructured-root`) | Supported |
+| Package `3.0.0` on `main` (the repository-root layout introduced at tag `restructured-root` and every later commit) | Supported |
 | Earlier tags (`phase-1-merged` … `observability-complete`) | Historical baselines; not maintained |
 
 ## Reporting a vulnerability

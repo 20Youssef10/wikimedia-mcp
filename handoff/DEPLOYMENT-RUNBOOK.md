@@ -2,9 +2,9 @@
 
 **Status:** operational hand-off draft. **No real wiki write has ever been performed in this repository.** All write evidence comes from the isolated fixture harness (`tests/write/`), never from a live wiki. Do not read this document as authorisation to write.
 
-**Grounding:** `src/config.ts`, `src/write/config.ts`, `.env.example`, `package.json`, `README.md` §"Security / write tooling", `scripts/{assert-read-only,assert-catalogue}.mjs`, `write-security/signoff.md`, research reports 08 §6/§8, 14, 16, 17.
+**Grounding:** `src/config.ts`, `src/write/config.ts`, `.env.example`, `package.json`, `README.md` §"Write tools — enabled by requester risk acceptance" and §"Deployment: TLS termination, Origin and CSRF", `scripts/{assert-read-only,assert-catalogue}.mjs`, `write-security/signoff.md`, research reports 08 §6/§8, 14, 16, 17.
 
-All commands below run with working directory `/data/data/com.termux/files/home/wiki-mcp/wikimedia-mcp` unless stated otherwise. Node >= 22 is required (`package.json` `engines`).
+All commands below run with the repository root as the working directory unless stated otherwise. Node >= 22 is required (`package.json` `engines`).
 
 ---
 
@@ -12,9 +12,9 @@ All commands below run with working directory `/data/data/com.termux/files/home/
 
 | Fact | Evidence |
 |---|---|
-| Default catalogue is **28 tools**; the five write tools (`edit_page`, `protect_page`, `move_page`, `delete_page`, `upload_file`) are registered following the Product Owner's 2026-11-21 "enable all tools" instruction. | `README.md:359`, `scripts/assert-catalogue.mjs:26-30` |
+| Default catalogue is **28 tools**; the five write tools (`edit_page`, `protect_page`, `move_page`, `delete_page`, `upload_file`) are registered following the Product Owner's 2026-11-21 "enable all tools" instruction. | `README.md` §"Status", `scripts/assert-catalogue.mjs` |
 | `READ_ONLY_PROFILE=1` yields **23 tools** and no write tool/credential in the shipped artifact. | `src/write/config.ts:7-9`, `scripts/assert-read-only.mjs` |
-| With no OAuth/CIMD config supplied, write calls **fail closed** (`authentication_required` / `invalid_issuer`); real uploads fail closed with `licence_not_signed_off`. | `README.md:361`, `src/write/auth.ts:73-75`, `src/write/handlers.ts:412-413` |
+| With no OAuth/CIMD config supplied, write calls **fail closed** (`authentication_required`); a configured deployment must also present a genuinely signed `write-security/signoff.md` and a matching `Signature:` line in `upload-tou-checklist.md`, or boot refuses to load the write config. | `src/write/auth.ts` (`validateAccessToken`), `src/write/config.ts` (`loadWriteConfig`), `src/write/default-runtime.ts` |
 | G1/AC-155 (three named human signatures) and G8 (Legal/Compliance upload sign-off) are **not satisfied**. `write-security/signoff.md` records requester risk acceptance only. | `write-security/signoff.md`, `17-threat-model-rereview.md:4,39` |
 | The default write config is *inert*: random per-process secrets, empty issuer/store/approvers, kill switch released but no credential exists. | `src/write/config.ts:17-33` |
 | No real issuer/CIMD/JWKS round-trip, no real revocation, no real WORM sink, and no real-rollback execution has been exercised. | `write-security/signoff.md:19-23`, `incident-revocation-drill.md:4,27` |
@@ -26,7 +26,6 @@ All commands below run with working directory `/data/data/com.termux/files/home/
 ## 1. Universal preflight (both stages)
 
 ```sh
-cd /data/data/com.termux/files/home/wiki-mcp/wikimedia-mcp
 npm run build
 npm run typecheck
 npm test
@@ -110,7 +109,7 @@ Optional live read smoke (only from clean egress, off-peak): `npm run smoke` sta
 - HTTP transport: confirm loopback bind; confirm missing/foreign `Origin` and CSRF behaviour matches `MCP_REQUIRE_*` settings.
 - Confirm no write-credential environment key is present (the read-only assertion checks `oauth|bot[_-]?password|write[_-]?(token|credential|secret)|access[_-]?token|refresh[_-]?token`).
 
-Note: the independent `/tmp/opencode/qa-mcp-smoke.mjs` and `qa-mcp-http.mjs` scripts assert exactly 22 tools and will report a count mismatch; they are intentionally unmodified. Use the two `verify:*` scripts as the source of truth.
+`npm run smoke` exits non-zero when `tools/list` is empty or `get_summary` returns an error. The two `verify:*` scripts and CI are the source of truth.
 
 ---
 
@@ -122,14 +121,14 @@ Do not proceed until **all** of the following are true and evidenced:
 2. **G8 Legal/Compliance sign-off** for upload licence/ToU, with a named person, role and date. Use `G8-UPLOAD-TOC-CHECKLIST.md`. Until this exists, set no TOU sign-off string; `upload_file` execution must remain failed closed.
 3. **Real secrets** from a secret manager: MRTR, capability, audit-HMAC and CSRF secrets (>= 32 chars each for MRTR/capability/audit; CSRF >= 16), plus the OAuth bearer token in a secret-store env var. Never inline secrets in repo files, shell history, tool arguments, logs or chat.
 4. **Real issuer/CIMD/JWKS** endpoints (HTTPS) and a real RFC 9207 `iss` round-trip, exercised in staging before production.
-5. **Two distinct real approver identities** and an out-of-band approval channel (G11).
-6. **Production WORM audit anchor** configured (see `WORM-AUDIT-SPEC.md`); the current `AuditStore` is a local HMAC chain with an injectable daily anchor sink only.
+5. **Two distinct real approver identities**, each holding their own `MCP_WRITE_APPROVER_SECRETS` entry out of band, approving previews with `wmcp approve` (see `write-security/two-person-approval-runbook.md`) (G11).
+6. **Production WORM audit anchor** configured (see `WORM-AUDIT-SPEC.md`): the default runtime re-anchors whenever the chain head moves on an hourly schedule and at shutdown, writes anchors before recording them, and keeps a durable JSONL audit log in `write-security/records/audit.ndjson` so memory stays bounded.
 7. **Real rollback rehearsal** on `test.wikipedia.org` or a private wiki (see `REAL-WIKI-ROLLBACK-PLAN.md`); no live rollback has been executed.
 8. **HTTP hardening active**: `MCP_REQUIRE_ORIGIN=true`, `MCP_REQUIRE_CSRF=true`, explicit `MCP_ALLOWED_ORIGINS`/`MCP_ALLOWED_HOSTS`, TLS termination at a trusted proxy (G10), header/secret-redaction tests passing.
 
 ### Exact write configuration keys
 
-Source: `WRITE_CONFIG_KEYS` in `src/write/config.ts:79-92` and validation at lines 138-237. Setting **any** write key makes all required keys mandatory; setting none yields the inert config.
+Source: `WRITE_CONFIG_KEYS` in `src/write/config.ts` and validation in `loadWriteConfig`. Setting **any** write key makes all required keys mandatory; setting none yields the inert config. The HTTP hardening keys (`MCP_REQUIRE_ORIGIN`, `MCP_REQUIRE_CSRF`, `MCP_CSRF_SECRET`, `MCP_ALLOWED_ORIGINS`, `MCP_ALLOWED_HOSTS`) are also required and are listed in `WRITE_HARDENING_KEYS`.
 
 | Key | Constraint / purpose |
 |---|---|
@@ -161,8 +160,9 @@ Source: `WRITE_CONFIG_KEYS` in `src/write/config.ts:79-92` and validation at lin
 | `MCP_WRITE_AUDIT_RETENTION_DAYS` | >= 365 (default 365). |
 | `MCP_WRITE_TWO_PERSON_APPROVAL` | `true`\|`false` (default `true`). |
 | `MCP_WRITE_APPROVER_IDS` | Required; **at least two distinct** ids. |
-| `MCP_WRITE_CANARIES_REQUIRED` | `true`\|`false` (default `true`). |
-| `MCP_UPLOAD_TOU_SIGNED_BY` | Required at boot, but a configured string is *not* a human sign-off; real uploads must stay blocked without the signed G8 record. |
+| `MCP_WRITE_APPROVER_SECRETS` | Required; `approverId=secret` pairs (>= 16 chars each), one for every configured approver. Each approver holds only their own secret and mints approval tokens with `wmcp approve`. |
+| `MCP_WRITE_APPROVAL_TTL_SECONDS` | Optional (default 900, max 900): longest accepted approval-token lifetime. |
+| `MCP_UPLOAD_TOU_SIGNED_BY` | Required at boot **and** must appear verbatim after `Signature:` on a line of `write-security/upload-tou-checklist.md`; otherwise boot fails (G8). |
 
 Additionally required: `MCP_REQUIRE_ORIGIN=true`, `MCP_REQUIRE_CSRF=true`, `MCP_CSRF_SECRET` (>= 16 chars), explicit non-wildcard `MCP_ALLOWED_ORIGINS` and `MCP_ALLOWED_HOSTS`.
 

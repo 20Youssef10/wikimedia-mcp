@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ToolResponse } from '../../src/types.js';
@@ -22,7 +23,7 @@ const AUDIT_BASE: AuditEventInput = {
 type Call = { tool: WriteToolName; args: Record<string, unknown>; invocation: HarnessInvocation };
 
 let dir: string;
-beforeEach(() => { dir = mkdtempSync('/tmp/opencode/wmcp-rollback-'); });
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'wmcp-rollback-')); });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 function fixtureInvoker(calls: Call[], executed = false) {
@@ -110,7 +111,7 @@ describe('WP5 — testwiki rollback recording harness', () => {
     const h = writeHarness();
     const { result: outcome } = await h.fullFlow('upload_file', {
       project: 'testwiki', filename: 'Example.png', mime: 'image/png',
-      content_base64: Buffer.from('png').toString('base64'), license: 'CC0-1.0', attribution: 'x',
+      content_base64: Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64'), license: 'CC0-1.0', attribution: 'x',
       author: 'x', source_url: 'https://example.org', description: 'd', summary: 's',
     });
     expect(((outcome.structuredContent as Record<string, unknown>)['error'] as Record<string, unknown>)?.['code']).toBe('licence_not_signed_off');

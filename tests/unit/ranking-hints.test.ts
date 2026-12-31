@@ -13,7 +13,7 @@ const config = testConfig();
 const client = new WikimediaClient(config, { useDispatcher: false });
 const handlers = createHandlers(client, config);
 
-beforeAll(() => msw.listen({ onUnhandledRequest: 'bypass' }));
+beforeAll(() => msw.listen({ onUnhandledFrame: 'bypass' }));
 afterAll(() => { client.close(); msw.close(); });
 
 const ADDITIVE = ['relevance_reason', 'canonical_title', 'canonical_url', 'canonical_source'] as const;
@@ -69,7 +69,7 @@ describe('WP12 — canonical-title resolution through the allowlist', () => {
 
 describe('WP12 — additive fields on search/get_related_pages (superset)', () => {
   it('search keeps every prior field and order, then adds explainable hints', async () => {
-    const result = await handlers['search']({ q: 'Ada', lang: 'en', project: 'wikipedia', limit: 5 });
+    const result = await handlers['search']!({ q: 'Ada', lang: 'en', project: 'wikipedia', limit: 5 });
     const payload = result.structuredContent;
     const results = payload['results'] as Record<string, unknown>[];
     expect(result.isError).toBeUndefined();
@@ -97,7 +97,7 @@ describe('WP12 — additive fields on search/get_related_pages (superset)', () =
   });
 
   it('get_related_pages keeps flat provenance and adds canonical hints only', async () => {
-    const result = await handlers['get_related_pages']({ title: 'Earth', lang: 'en', project: 'wikipedia', limit: 5 });
+    const result = await handlers['get_related_pages']!({ title: 'Earth', lang: 'en', project: 'wikipedia', limit: 5 });
     const payload = result.structuredContent;
     expect(result.isError).toBeUndefined();
     const related = payload['related'] as Record<string, unknown>[];

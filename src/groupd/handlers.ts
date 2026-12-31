@@ -23,6 +23,7 @@ import {
 } from './constants.js';
 import { decodeCursor, encodeCursor, queryHash, type CursorPayload } from './cursor.js';
 import { mapGroupDError, throwGroupD } from './errors.js';
+import { upstreamFailure } from '../protocol/errors.js';
 import {
   getRecentChangesSchema,
   type GetRecentChangesInput,
@@ -66,6 +67,8 @@ export function buildRecentChangesUrl(
   const query = new URLSearchParams();
   query.set('action', 'query');
   query.set('format', 'json');
+  // M-16: formatversion=2 reports `bot`/`minor` as booleans instead of empty strings.
+  query.set('formatversion', '2');
   query.set('list', 'recentchanges');
   query.set('rcprop', 'title|ids|user|timestamp|comment|sizes|flags');
   query.set('rcnamespace', String(input.namespace));
@@ -106,8 +109,9 @@ function mapChange(item: Record<string, unknown>, target: ResolveResult) {
     timestamp: typeof item['timestamp'] === 'string' ? normaliseTimestamp(item['timestamp']) : null,
     user: typeof item['user'] === 'string' ? item['user'] : '',
     comment: typeof item['comment'] === 'string' ? item['comment'] : '',
-    bot: item['bot'] === true,
-    minor: item['minor'] === true,
+    // Accept both API encodings: boolean (formatversion=2) and the legacy empty-string flag.
+    bot: item['bot'] === true || item['bot'] === '',
+    minor: item['minor'] === true || item['minor'] === '',
     sizes: { old: oldLen, new: newLen, delta: newLen - oldLen },
     url: target.articleUrl(title),
     untrusted_content: true,
@@ -143,6 +147,22 @@ export function createGroupDHandlers(
   _config: Config,
   options: { now?: () => number; cacheClock?: () => number; cache?: RecentChangesCache } = {},
 ): { get_recent_changes: GroupDHandler } {
+
+  /** H-4: any non-2xx (except the 304 revalidation) upstream answer is an error, never an empty window. */
+  async function fetchJson(url: string, options: ReturnType<typeof fetchOptions>) {
+    const response = await client.getJson(url, options);
+    if (response.status !== 304) {
+      const failure = upstreamFailure(response.status, response.json, { backend: BACKEND_NAME });
+      if (failure !== null) {
+        throwGroupD(failure.code, failure.message, {
+          retryable: failure.retryable,
+          retryAfterSeconds: failure.retry_after_seconds,
+          details: failure.details,
+        });
+      }
+    }
+    return response;
+  }
   const now = options.now ?? Date.now;
   // One clock in production; a separate injectable age clock keeps freshness
   // and window-end deterministic in fixture tests.
@@ -215,7 +235,7 @@ export function createGroupDHandlers(
       if (rccontinue !== null) {
         // Each continuation hop is exactly one bounded GET and bypasses the
         // window cache so the frozen `end` cannot drift.
-        const response = await client.getJson(url, fetchOptions(signal));
+        const response = await fetchJson(url, fetchOptions(signal));
         upstream = response.json;
       } else {
         const key = buildCacheKey({ ...hashQuery, end: windowEnd });
@@ -236,7 +256,7 @@ export function createGroupDHandlers(
           if (age <= RECENT_CHANGES_CACHE_TTL_MS) {
             // One conditional revalidation on a cache hit (ETag/If-None-Match).
             const headers = entry.etag === null ? undefined : { 'If-None-Match': entry.etag };
-            const response = await client.getJson(url, fetchOptions(signal, headers));
+            const response = await fetchJson(url, fetchOptions(signal, headers));
             if (response.status === 304) {
               upstream = entry.body;
               etag = entry.etag;
@@ -250,14 +270,14 @@ export function createGroupDHandlers(
             }
           } else {
             // Between TTL and the hard freshness ceiling: refetch unconditionally.
-            const response = await client.getJson(url, fetchOptions(signal));
+            const response = await fetchJson(url, fetchOptions(signal));
             upstream = response.json;
             etag = response.headers['etag'] ?? null;
             fetchedAt = now();
             cache.put({ key, etag, body: upstream, fetchedAt });
           }
         } else {
-          const response = await client.getJson(url, fetchOptions(signal));
+          const response = await fetchJson(url, fetchOptions(signal));
           upstream = response.json;
           etag = response.headers['etag'] ?? null;
           fetchedAt = now();

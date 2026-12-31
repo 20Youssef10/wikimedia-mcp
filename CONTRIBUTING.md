@@ -16,7 +16,8 @@ is committed).
 npm ci                                  # install from the committed lockfile
 cp .env.example .env                    # then set USER_AGENT (required)
 npm run build                           # compile TypeScript to dist/
-READ_ONLY_PROFILE=1 npm test            # fixture-only suite; no live network calls
+npm test                                # fixture-only suite (28-tool default profile); no live network calls
+READ_ONLY_PROFILE=1 npm test            # the same suite in the 23-tool read-only profile
 ```
 
 `USER_AGENT` must be a contactable value. The server validates all configuration
@@ -68,10 +69,10 @@ npm run docs:tools -- --check              # tool reference is not stale
 npm run smoke                              # stdio smoke script
 ```
 
-The independent QA smoke scripts (`qa-mcp-smoke.mjs`, `qa-mcp-http.mjs` and
-`qa-mcp-defects.mjs`, maintained outside this repository) are also run before a
-release; the last run reported 16/16, 10/10 and 9/9. They are not npm scripts and
-are not required for an ordinary documentation or fixture change — see
+CI (`.github/workflows/ci.yml`) runs `typecheck`, `lint`, `build`, `test` in both
+profiles, `verify:sdk`, the catalogue/read-only assertions and the `TOOLS.md`
+drift gate on Node 22 and 24. `npm run smoke` is the in-repository live smoke
+check (it calls the live API and exits non-zero on failure) — see
 [README.md § Verification](./README.md#verification).
 
 Notes:

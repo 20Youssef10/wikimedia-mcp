@@ -1,6 +1,7 @@
-import { generateKeyPairSync, sign as signBytes } from 'node:crypto';
+import { generateKeyPairSync, sign as signBytes, createHash } from 'node:crypto';
 import type { WriteConfig } from '../../src/write/config.js';
 import { AuditStore } from '../../src/write/audit.js';
+import { issueApprovalToken } from '../../src/write/approvers.js';
 import { JtiLedger } from '../../src/write/tokens.js';
 import { WriteRuntime, type MutateResult, type PreviewResult, type WriteInvocation, type WriteTransport } from '../../src/write/handlers.js';
 import { createWriteHandlers, type WriteHandler } from '../../src/write/handlers.js';
@@ -8,10 +9,17 @@ import type { WriteToolName } from '../../src/write/constants.js';
 import type { ResolveResult } from '../../src/types.js';
 import { resolveTarget } from '../../src/resolver.js';
 import type { ToolResponse } from '../../src/types.js';
+import type { UploadPayload } from '../../src/write/transport.js';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwk = publicKey.export({ format: 'jwk' });
 export const TEST_KID = 'test-key-1';
+
+/** Per-approver secrets; in production each is held only by its approver and the server. */
+export const TEST_APPROVER_SECRETS: Readonly<Record<string, string>> = {
+  'approver-a': 'approver-a-secret-0123456789',
+  'approver-b': 'approver-b-secret-0123456789',
+};
 
 export function testWriteConfig(overrides: Partial<WriteConfig> = {}): WriteConfig {
   return {
@@ -28,10 +36,8 @@ export function testWriteConfig(overrides: Partial<WriteConfig> = {}): WriteConf
     uploadMaxBytes: 2_097_152, uploadMimeAllowlist: ['image/png', 'image/jpeg', 'image/gif'],
     auditSink: 'memory:test', auditHmacSecret: 'audit-secret-that-is-at-least-32-characters',
     auditRetentionDays: 365, twoPersonApproval: true,
-    approverIds: ['approver-a', 'approver-b'], canariesRequired: true,
-    uploadTouSignedBy: '', requireOrigin: true, requireCsrf: true,
-    csrfSecret: 'csrf-secret-that-is-at-least-16-chars',
-    allowedOrigins: ['https://console.example'], allowedHosts: ['127.0.0.1'],
+    approverIds: ['approver-a', 'approver-b'], approverSecrets: TEST_APPROVER_SECRETS, approvalTtlSeconds: 900,
+    uploadTouSignedBy: '',
     ...overrides,
   };
 }
@@ -74,8 +80,19 @@ export function makeFetch(config: WriteConfig, options: { tokenEndpointIss?: str
   };
 }
 
+export function stateHashOf(state: string): string {
+  return createHash('sha256').update(state).digest('hex');
+}
+
+/** Two approvals bound to one preview state, as the approvers would mint them. */
+export function approvalTokensFor(state: string, config = testWriteConfig(), approvers = config.approverIds): string[] {
+  return approvers.map((approver) => issueApprovalToken({
+    approver, secret: config.approverSecrets[approver] ?? 'missing-secret-000000', stateHash: stateHashOf(state),
+  }));
+}
+
 export class FakeTransport implements WriteTransport {
-  readonly mutations: Array<{ action: string; params: Record<string, string>; token: string }> = [];
+  readonly mutations: Array<{ action: string; params: Record<string, string>; token: string; file?: UploadPayload }> = [];
   readonly previews: string[] = [];
   revision = 100;
   newRevision = 101;
@@ -85,22 +102,27 @@ export class FakeTransport implements WriteTransport {
   ];
   mutateOk = true;
   mutateStatus = 200;
+  apiErrorCode: string | null = null;
+  /** Namespace MediaWiki reports for every previewed title (M-4). */
+  namespace = 0;
+  exists = true;
 
   async preview(_target: ResolveResult, title: string): Promise<PreviewResult> {
     this.previews.push(title);
     return {
-      revision: this.revision, contentHash: 'sha256:prior', currentText: this.currentText,
+      revision: this.revision, baseTimestamp: '2026-11-01T00:00:00Z', namespace: this.namespace, exists: this.exists,
+      contentHash: 'sha256:prior', currentText: this.currentText,
       csrfToken: 'server-csrf-token', protections: [...this.protections], protected: this.protections.length > 0,
     };
   }
   async mutate(
     _target: ResolveResult, action: 'edit' | 'protect' | 'move' | 'delete' | 'upload',
-    params: Record<string, string>, token: string,
+    params: Record<string, string>, token: string, _signal?: AbortSignal, file?: UploadPayload,
   ): Promise<MutateResult> {
-    this.mutations.push({ action, params, token });
+    this.mutations.push({ action, params, token, ...(file === undefined ? {} : { file }) });
     return {
       ok: this.mutateOk, newRevision: this.newRevision, logId: 42,
-      status: this.mutateStatus, retryAfterMs: 1000,
+      status: this.mutateStatus, retryAfterMs: 1000, apiErrorCode: this.apiErrorCode,
     };
   }
 }
@@ -111,7 +133,6 @@ export type Harness = {
   transport: FakeTransport;
   config: WriteConfig;
   token: string;
-  approvals: string[];
   ledger: JtiLedger;
   audit: AuditStore;
   invoke: (name: WriteToolName, args: Record<string, unknown>, extra?: Partial<WriteInvocation>) => Promise<ToolResponse>;
@@ -130,18 +151,23 @@ export function writeHarness(overrides: Partial<WriteConfig> = {}, fetchOptions:
   });
   const handlers = createWriteHandlers(runtime);
   const token = makeJwt();
-  const approvals = [...config.approverIds];
+  // Round-2 calls need approvals bound to the state they present; mint them when
+  // the caller supplies a requestState but no approvals of its own.
+  const invocationFor = (args: Record<string, unknown>, extra: Partial<WriteInvocation> = {}): WriteInvocation => {
+    const state = extra.requestState;
+    const approvals = extra.approvals ?? (state === undefined ? [] : approvalTokensFor(state, config));
+    return { raw: args, token, tokenEndpointIss: config.issuer, ...extra, approvals };
+  };
   return {
-    runtime, handlers, transport, config, token, approvals, ledger, audit: runtime.audit,
-    invoke: (name, args, extra = {}) => handlers[name](args, { raw: args, token, approvals, tokenEndpointIss: config.issuer, ...extra }),
+    runtime, handlers, transport, config, token, ledger, audit: runtime.audit,
+    invoke: (name, args, extra = {}) => handlers[name]!(args, invocationFor(args, extra)),
     fullFlow: async (name, args, extra = {}) => {
-      const preview = await handlers[name](args, { raw: args, token, approvals, tokenEndpointIss: config.issuer, ...extra });
+      const preview = await handlers[name]!(args, invocationFor(args, extra));
       const view = preview.structuredContent as { requestState?: string };
       const state = view.requestState ?? '';
-      const result = await handlers[name](args, {
-        raw: args, token, approvals, ...extra, requestState: state,
-        inputResponses: [{ id: 'confirm_write', value: true }], tokenEndpointIss: config.issuer,
-      });
+      const result = await handlers[name]!(args, invocationFor(args, {
+        ...extra, requestState: state, inputResponses: [{ id: 'confirm_write', value: true }],
+      }));
       return { preview, result, state };
     },
   };

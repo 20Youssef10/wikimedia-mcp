@@ -25,18 +25,38 @@ export function canonicalLicenseUrl(short: string): string | null {
   return LICENSE_URL_MAP[key] ?? null;
 }
 
-/** Strip tags, decode named/numeric entities and collapse whitespace (D9). */
-export function stripExtmetadata(input: string): string {
+/**
+ * Decode the HTML entities Wikimedia responses commonly carry. Named entities
+ * are decoded BEFORE `&amp;` so an escaped entity such as `&amp;lt;` stays the
+ * literal text `&lt;` instead of becoming `<` (L-7).
+ */
+export function decodeEntities(input: string): string {
   return input
-    .replace(/<[^>]*>/g, '')
     .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => safeCodePoint(Number.parseInt(hex, 16)))
     .replace(/&#(\d+);/g, (_m, dec: string) => safeCodePoint(Number(dec)))
     .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&times;/gi, '\u00d7')
+    .replace(/&mdash;/gi, '\u2014')
+    .replace(/&ndash;/gi, '\u2013')
+    .replace(/&hellip;/gi, '\u2026')
+    .replace(/&rarr;/gi, '\u2192')
+    .replace(/&larr;/gi, '\u2190')
+    .replace(/&amp;/gi, '&');
+}
+
+/** Strip tags, decode named/numeric entities and collapse whitespace (D9). The one stripper every module uses. */
+export function stripExtmetadata(input: string): string {
+  return decodeEntities(
+    // Line and block breaks become spaces so words do not run together.
+    input
+      .replace(/<br\s*\/?>/gi, ' ')
+      .replace(/<\/(p|div|li|tr|td|th|h[1-6])\s*>/gi, ' ')
+      .replace(/<[^>]*>/g, ''),
+  )
     .replace(/\s+/g, ' ')
     .trim();
 }
