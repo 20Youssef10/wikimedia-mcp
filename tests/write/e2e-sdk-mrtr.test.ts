@@ -119,7 +119,7 @@ function findRawInputRequired(messages: unknown[]): JsonRecord | undefined {
   return undefined;
 }
 
-function errorOf(result: CallResultWire): { code?: string; reason?: string } {
+function errorOf(result: CallResultWire): { code?: string | undefined; reason?: string | undefined } {
   const error = result.structuredContent?.['error'];
   if (error !== null && typeof error === 'object') {
     const record = error as JsonRecord;
