@@ -3,8 +3,7 @@ import { TOOL_NAMES, activeToolNames } from '../../src/server/tools/registry.js'
 import { WRITE_ANNOTATIONS, WRITE_SCOPES as CAPABILITY_SCOPES, WRITE_TOOL_NAMES } from '../../src/write/constants.js';
 import { hasGenuineSignedRecord, loadWriteConfig, WRITES_SIGNOFF_PATH } from '../../src/write/config.js';
 import { sinkKindFromConfig } from '../../src/write/audit-sink.js';
-import { issueApprovalToken } from '../../src/write/approvers.js';
-import { approvalTokensFor, stateHashOf } from './harness.js';
+import { approvalTokensFor } from './harness.js';
 import { loadConfig } from '../../src/config.js';
 import { AuditStore, canonical, MANDATED_AUDIT_FIELDS } from '../../src/write/audit.js';
 import { Capabilities, JtiLedger, RequestStates } from '../../src/write/tokens.js';
@@ -16,6 +15,15 @@ const EDIT_ARGS = {
 };
 const code = (result: ToolResponse): string =>
   ((result.structuredContent as Record<string, unknown>)['error'] as Record<string, unknown>)?.['code'] as string;
+/** Machine-readable approver rejection reason (`self_approval`, `missing`, ...). */
+const reason = (result: ToolResponse): string | undefined => {
+  const error = (result.structuredContent as Record<string, unknown>)['error'];
+  if (error === null || typeof error !== 'object') return undefined;
+  const details = (error as Record<string, unknown>)['details'];
+  if (details === null || typeof details !== 'object') return undefined;
+  const value = (details as Record<string, unknown>)['reason'];
+  return typeof value === 'string' ? value : undefined;
+};
 
 describe('AC-130 / G5 — enabled default with explicit read-only profile', () => {
   it('registers all five write tools by default and keeps a 23-tool read-only profile', () => {
@@ -385,22 +393,39 @@ describe('AC-145 / G11 — two distinct approvers', () => {
       ['delete_page', { project: 'testwiki', title: 'Sandbox', reason: 'test', base_revision: 100 }],
       ['protect_page', { project: 'testwiki', title: 'Sandbox', protections: [{ type: 'edit', level: 'sysop', expiry: 'infinite' }], reason: 'test' }],
     ] as const) {
-      const h = writeHarness({}, {});
-      // Approvals are verified against the preview state in round 2.
-      const preview = await h.invoke(tool, args);
-      const requestState = (preview.structuredContent as { requestState: string }).requestState;
-      const single = await h.invoke(tool, args, {
-        requestState, inputResponses: [{ id: 'confirm_write', value: true }], approvals: approvalTokensFor(requestState, h.config, ['approver-a']),
+      // One valid approver token is insufficient: the count gate rejects with
+      // the machine-readable `missing` reason before any token is trusted.
+      const single = writeHarness({}, {});
+      const singlePreview = await single.invoke(tool, args);
+      const singleState = (singlePreview.structuredContent as { requestState: string }).requestState;
+      const oneApprover = await single.invoke(tool, args, {
+        requestState: singleState,
+        inputResponses: [{ id: 'confirm_write', value: true }],
+        approvals: approvalTokensFor(singleState, single.config, ['approver-a']),
       });
-      expect(code(single)).toBe('approval_required');
-      const again = await h.invoke(tool, args);
-      const freshState = (again.structuredContent as { requestState: string }).requestState;
-      const selfApproved = await h.invoke(tool, args, {
-        requestState: freshState, inputResponses: [{ id: 'confirm_write', value: true }],
-        approvals: approvalTokensFor(requestState, h.config).map((token, index) => index === 0 ? issueApprovalToken({ approver: 'approver-a', secret: 'approver-a-secret-0123456789', stateHash: stateHashOf(requestState) }) : token),
+      expect(code(oneApprover)).toBe('approval_required');
+      expect(reason(oneApprover)).toBe('missing');
+      expect(single.transport.mutations).toHaveLength(0);
+
+      // QA M2 — self-approval must be reached (not masked by state_mismatch).
+      // The requester JWT subject is `approver-a`, and that SAME token drives
+      // BOTH the preview and round 2 so the signed state's actor binding matches.
+      // Both approval tokens are minted over the ONE state returned by that
+      // preview; the first is approver-a's own token, the second is the distinct
+      // approver-b token (so the only violation is self-approval, not count).
+      const self = writeHarness({}, {});
+      const requesterToken = makeJwt({ sub: 'approver-a' });
+      const selfPreview = await self.invoke(tool, args, { token: requesterToken });
+      const selfState = (selfPreview.structuredContent as { requestState: string }).requestState;
+      const selfApproved = await self.invoke(tool, args, {
+        token: requesterToken,
+        requestState: selfState,
+        inputResponses: [{ id: 'confirm_write', value: true }],
+        approvals: approvalTokensFor(selfState, self.config),
       });
       expect(code(selfApproved)).toBe('approval_required');
-      expect(h.transport.mutations).toHaveLength(0);
+      expect(reason(selfApproved)).toBe('self_approval');
+      expect(self.transport.mutations).toHaveLength(0);
     }
   });
 });

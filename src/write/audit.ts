@@ -235,12 +235,25 @@ export class AuditStore {
   }
 
   /**
+   * M-5: the scheduled anchor must never throw into the event loop (a broken
+   * chain or a failing sink would otherwise surface as an uncaught exception
+   * from the interval callback). Errors are logged once, without secrets.
+   */
+  safeAnchorDaily(): void {
+    try {
+      this.anchorDaily();
+    } catch (error) {
+      console.error('[audit] scheduled anchor failed:', error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /**
    * Anchor on a schedule for a long-running server. The timer is unref'd so it
    * never keeps the process alive; call the returned function to stop it.
    */
   startAnchorSchedule(intervalMs: number = 3_600_000): () => void {
     this.stopAnchorSchedule();
-    this.anchorTimer = setInterval(() => { this.anchorDaily(); }, intervalMs);
+    this.anchorTimer = setInterval(() => { this.safeAnchorDaily(); }, intervalMs);
     this.anchorTimer.unref();
     return () => this.stopAnchorSchedule();
   }
