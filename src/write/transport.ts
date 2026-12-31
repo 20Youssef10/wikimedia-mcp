@@ -27,24 +27,34 @@ export class HttpWriteTransport implements WriteTransport {
     return signal === undefined ? AbortSignal.timeout(this.timeoutMs) : AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]);
   }
 
-  private async get(target: ResolveResult, params: Record<string, string>, signal?: AbortSignal): Promise<unknown> {
+  private async get(
+    target: ResolveResult,
+    params: Record<string, string>,
+    bearerToken: string,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     const query = new URLSearchParams({ action: 'query', format: 'json', ...params });
+    // L-2: the preview and CSRF-token fetch carry the same bearer as mutate(),
+    // otherwise MediaWiki can issue an anonymous CSRF token that mismatches the
+    // authenticated mutation session (`badtoken`).
+    const headers: Record<string, string> = { 'User-Agent': this.userAgent, Accept: 'application/json' };
+    if (bearerToken.length > 0) headers['Authorization'] = `Bearer ${bearerToken}`;
     const response = await this.fetchImpl(`${target.actionUrl}?${query.toString()}`, {
       method: 'GET',
-      headers: { 'User-Agent': this.userAgent, Accept: 'application/json' },
+      headers,
       signal: this.deadline(signal),
     });
     if (!response.ok) throw new Error(`preview failed with status ${response.status}`);
     return response.json();
   }
 
-  async preview(target: ResolveResult, title: string, signal?: AbortSignal): Promise<PreviewResult> {
+  async preview(target: ResolveResult, title: string, bearerToken: string, signal?: AbortSignal): Promise<PreviewResult> {
     const [pageJson, tokenJson] = await Promise.all([
       this.get(target, {
         prop: 'revisions|protection', titles: title, rvprop: 'ids|content|timestamp',
         rvslots: 'main', rvlimit: '1',
-      }, signal),
-      this.get(target, { meta: 'tokens', type: 'csrf' }, signal),
+      }, bearerToken, signal),
+      this.get(target, { meta: 'tokens', type: 'csrf' }, bearerToken, signal),
     ]);
     const pageRecord = pageJson as { query?: { pages?: Record<string, unknown> } };
     const page = Object.values(pageRecord.query?.pages ?? {})[0] as Record<string, unknown> | undefined;

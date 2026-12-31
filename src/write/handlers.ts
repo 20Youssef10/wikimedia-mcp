@@ -45,7 +45,9 @@ export type MutateResult = {
 
 /** The only surface that may issue a mutating Action API request. */
 export type WriteTransport = {
-  preview: (target: ResolveResult, title: string, signal?: AbortSignal) => Promise<PreviewResult>;
+  // L-2: the preview (including the CSRF-token fetch) is authenticated with the
+  // same bearer as the mutation, so the CSRF token is bound to one session.
+  preview: (target: ResolveResult, title: string, bearerToken: string, signal?: AbortSignal) => Promise<PreviewResult>;
   mutate: (
     target: ResolveResult,
     action: 'edit' | 'protect' | 'move' | 'delete' | 'upload',
@@ -237,10 +239,14 @@ function enforceBlastRadius(
       throwWrite('blast_radius_exceeded', 'A namespace affected by this write (destination or talk page) is not in the write allowlist.');
     }
   }
-  if (byteLength > config.maxBytesPerEdit) {
-    throwWrite('blast_radius_exceeded', 'The write payload exceeds the configured byte cap.');
-  }
-  if (mime !== undefined) {
+  // L-1: the generic edit cap applies to text/reason payloads only. Uploads are
+  // bounded by the larger, upload-specific cap (and the MIME allowlist) below;
+  // applying the 64 KiB edit cap first made MCP_WRITE_UPLOAD_MAX_BYTES dead.
+  if (mime === undefined) {
+    if (byteLength > config.maxBytesPerEdit) {
+      throwWrite('blast_radius_exceeded', 'The write payload exceeds the configured byte cap.');
+    }
+  } else {
     if (byteLength > config.uploadMaxBytes) {
       throwWrite('blast_radius_exceeded', 'The decoded file exceeds the upload byte cap.');
     }
@@ -268,7 +274,12 @@ function enforceApprovals(
     enabled: runtime.config.twoPersonApproval,
     now: runtime.clock,
   });
-  if (!validation.ok) throwWrite('approval_required', validation.message);
+  if (!validation.ok) {
+    // Surface the machine-readable approver reason (self_approval, duplicate,
+    // state_mismatch, ...) so callers and tests can distinguish the cause
+    // instead of seeing only the coarse `approval_required` code.
+    throwWrite('approval_required', validation.message, { details: { reason: validation.reason } });
+  }
   return validation;
 }
 
@@ -441,11 +452,13 @@ export function createWriteHandlers(runtime: WriteRuntime): Record<WriteToolName
         enforceBlastRadius(runtime, prepared!.binding, prepared!.namespace, prepared!.byteLength, prepared!.mime, [...destination, ...extraNamespaces()]);
       };
       const previewTarget = async (): Promise<PreviewResult> => {
-        const preview = await runtime.deps.transport.preview(prepared!.target, prepared!.title, invocation.signal);
+        const preview = await runtime.deps.transport.preview(prepared!.target, prepared!.title, invocation.token, invocation.signal);
         applyVerifiedNamespace(prepared!, preview);
         if (prepared!.name === 'move_page') {
           // The destination namespace is verified too, never assumed.
-          const destination = await runtime.deps.transport.preview(prepared!.target, (prepared!.input as WriteInputs['move_page']).to, invocation.signal);
+          const destination = await runtime.deps.transport.preview(
+            prepared!.target, (prepared!.input as WriteInputs['move_page']).to, invocation.token, invocation.signal,
+          );
           prepared!.extra['destNamespace'] = destination.namespace ?? -1;
         }
         verifiedBlastRadius();
@@ -481,15 +494,16 @@ export function createWriteHandlers(runtime: WriteRuntime): Record<WriteToolName
         const summary = name === 'edit_page'
           ? (prepared.input as WriteInputs['edit_page']).summary
           : (prepared.input as { reason?: string }).reason ?? '';
+        const warnings = [
+          ...untrustedWarnings(name),
+          ...(TWO_PERSON_TOOLS.includes(name) ? ['Two-person approval required for this tool: two approvers must each run `wmcp approve` for this preview\'s requestState.'] : []),
+        ];
         const prompt = {
           action: name,
           target: `${prepared.target.source} / ${prepared.title}`,
           summary,
           diff,
-          warnings: [
-            ...untrustedWarnings(name),
-            ...(TWO_PERSON_TOOLS.includes(name) ? ['Two-person approval required for this tool: two approvers must each run `wmcp approve` for this preview\'s requestState.'] : []),
-          ],
+          warnings,
         };
         // AC-07: the shared stub supplies `resultType` and the serverInfo `_meta`.
         const request = { id: CONFIRMATION_ID, type: 'confirmation', prompt };
@@ -499,6 +513,10 @@ export function createWriteHandlers(runtime: WriteRuntime): Record<WriteToolName
           requestState: state,
           audit_event_id: event.event_id,
           approval_state_hash: sha256(state),
+          // Operator/raw-JSON clients read these at the top level too; the MRTR
+          // registry translation copies them onto the canonical wire object.
+          diff,
+          warnings,
           preview: { diff, prior_protections: preview.protections, base_revision: baseRevision, namespace: prepared.namespace },
         };
         return {
@@ -656,8 +674,14 @@ export function createWriteHandlers(runtime: WriteRuntime): Record<WriteToolName
         const { outcome, errorCode } = rejectionOutcome(error);
         try {
           runtime.audit.append({ ...baseEvent(outcome), error_code: errorCode });
-        } catch {
-          // The rejection is still reported below even if its record cannot be persisted.
+        } catch (auditError) {
+          // M-3: never swallow a failed rejection audit silently; the rejection
+          // itself is still returned below. Log only the correlation id and the
+          // error message — never tokens, arguments or payloads.
+          console.error('[write-audit] failed to persist rejection audit', {
+            correlationId,
+            error: auditError instanceof Error ? auditError.message : String(auditError),
+          });
         }
       }
       return writeErrorResult(name, error);

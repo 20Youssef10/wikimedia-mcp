@@ -94,6 +94,8 @@ export function approvalTokensFor(state: string, config = testWriteConfig(), app
 export class FakeTransport implements WriteTransport {
   readonly mutations: Array<{ action: string; params: Record<string, string>; token: string; file?: UploadPayload }> = [];
   readonly previews: string[] = [];
+  /** Bearer token supplied to every preview/CSRF fetch (L-2). */
+  readonly previewTokens: string[] = [];
   revision = 100;
   newRevision = 101;
   currentText = 'prior text';
@@ -107,8 +109,9 @@ export class FakeTransport implements WriteTransport {
   namespace = 0;
   exists = true;
 
-  async preview(_target: ResolveResult, title: string): Promise<PreviewResult> {
+  async preview(_target: ResolveResult, title: string, bearerToken: string): Promise<PreviewResult> {
     this.previews.push(title);
+    this.previewTokens.push(bearerToken);
     return {
       revision: this.revision, baseTimestamp: '2026-11-01T00:00:00Z', namespace: this.namespace, exists: this.exists,
       contentHash: 'sha256:prior', currentText: this.currentText,
@@ -175,4 +178,26 @@ export function writeHarness(overrides: Partial<WriteConfig> = {}, fetchOptions:
 
 export function resolveTestTarget(project = 'testwiki'): ResolveResult {
   return resolveTarget({ project });
+}
+
+/**
+ * The write end-to-end suites exercise the registry's write-tool path, which
+ * the read-only CI matrix disables with `READ_ONLY_PROFILE=1`. A dedicated
+ * write server cannot be built under that profile (by design the override is
+ * ignored), so these suites temporarily clear the profile for their own
+ * server(s) and restore it afterwards — the mirror image of
+ * tests/security/read-only-deployment.test.ts forcing the read-only profile.
+ * Returns a restore function for `afterAll`.
+ */
+export function forceWriteProfileEnv(): () => void {
+  const savedReadOnly = process.env['READ_ONLY_PROFILE'];
+  const savedWritesEnabled = process.env['MCP_WRITES_ENABLED'];
+  delete process.env['READ_ONLY_PROFILE'];
+  delete process.env['MCP_WRITES_ENABLED'];
+  return () => {
+    if (savedReadOnly === undefined) delete process.env['READ_ONLY_PROFILE'];
+    else process.env['READ_ONLY_PROFILE'] = savedReadOnly;
+    if (savedWritesEnabled === undefined) delete process.env['MCP_WRITES_ENABLED'];
+    else process.env['MCP_WRITES_ENABLED'] = savedWritesEnabled;
+  };
 }
